@@ -1,0 +1,633 @@
+@file:OptIn(ExperimentalMaterial3Api::class)
+
+package com.h_ide4pda.unplugged
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
+
+private enum class Tab(val title: Int, val icon: Int) {
+    SUMMARY(R.string.nav_summary, R.drawable.ic_summary),
+    APPS(R.string.nav_apps, R.drawable.ic_apps),
+    BATTERY(R.string.nav_battery, R.drawable.ic_battery),
+}
+
+private enum class Part(val title: Int) { TOTAL(R.string.total), ON(R.string.tab_on), OFF(R.string.tab_off) }
+
+private fun AppUsage.value(part: Part) = when (part) {
+    Part.TOTAL -> totalMah
+    Part.ON -> onMah
+    Part.OFF -> offMah
+}
+
+private fun copy(context: Context, text: String) {
+    context.getSystemService(ClipboardManager::class.java)
+        .setPrimaryClip(ClipData.newPlainText("Unplugged", text))
+}
+
+@Composable
+fun AppRoot(model: MainViewModel) {
+    var tab by rememberSaveable { mutableStateOf(Tab.SUMMARY) }
+    var detail by rememberSaveable { mutableStateOf<Int?>(null) }
+    var showAccess by rememberSaveable { mutableStateOf(!model.access) }
+    var part by rememberSaveable { mutableStateOf(Part.TOTAL) }
+    val appsList = rememberLazyListState()
+
+    LifecycleResumeEffect(Unit) {
+        model.refresh()
+        onPauseOrDispose { }
+    }
+    LaunchedEffect(model.access) { if (!model.access) showAccess = true }
+    // Also refresh when the screen changes.
+    LaunchedEffect(tab) { model.refresh() }
+
+    if (showAccess || !model.access) {
+        BackHandler(enabled = model.access) { showAccess = false }
+        Scaffold { padding ->
+            AccessScreen(model, Modifier.padding(padding)) {
+                showAccess = false
+                model.refresh()
+            }
+        }
+        return
+    }
+
+    val selected = model.data?.apps?.firstOrNull { it.usage.uid == detail }
+    BackHandler(enabled = selected != null || tab != Tab.SUMMARY) {
+        if (selected != null) detail = null else tab = Tab.SUMMARY
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(stringResource(if (selected != null) R.string.detail_title else tab.title)) },
+                navigationIcon = {
+                    if (selected != null) IconButton(onClick = { detail = null }) {
+                        Icon(painterResource(R.drawable.ic_back), stringResource(R.string.back))
+                    }
+                },
+                actions = {
+                    if (selected == null && tab == Tab.SUMMARY) IconButton(onClick = { showAccess = true }) {
+                        Icon(painterResource(R.drawable.ic_settings), stringResource(R.string.access_settings))
+                    }
+                },
+            )
+        },
+        bottomBar = {
+            NavigationBar {
+                Tab.entries.forEach {
+                    NavigationBarItem(
+                        selected = tab == it,
+                        onClick = {
+                            tab = it
+                            detail = null
+                        },
+                        icon = { Icon(painterResource(it.icon), null) },
+                        label = { Text(stringResource(it.title)) },
+                    )
+                }
+            }
+        },
+    ) { padding ->
+        PullToRefreshBox(
+            isRefreshing = model.loading,
+            onRefresh = model::refresh,
+            modifier = Modifier.padding(padding).fillMaxSize(),
+        ) {
+            val data = model.data
+            when {
+                selected != null && data != null -> Page { detail(model, data.stats, selected) }
+                tab == Tab.BATTERY -> Page {
+                    errorCard(model)
+                    battery(model)
+                }
+                data == null -> Page { errorCard(model) }
+                tab == Tab.SUMMARY -> Page {
+                    errorCard(model)
+                    summary(model, data, onAll = { tab = Tab.APPS }, onApp = { detail = it })
+                }
+                else -> Page(appsList) {
+                    errorCard(model)
+                    apps(model, data, part, { part = it }, { detail = it })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Page(state: LazyListState = rememberLazyListState(), content: LazyListScope.() -> Unit) {
+    LazyColumn(
+        state = state,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        content = content,
+    )
+}
+
+@Composable
+private fun Block(
+    modifier: Modifier = Modifier,
+    primary: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(if (primary) 28.dp else 20.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (primary) MaterialTheme.colorScheme.primaryContainer
+            else MaterialTheme.colorScheme.surfaceContainer,
+        ),
+    ) {
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+    }
+}
+
+@Composable
+private fun Title(id: Int) = Text(stringResource(id), style = MaterialTheme.typography.titleMedium)
+
+@Composable
+private fun Line(label: String, value: String, modifier: Modifier = Modifier) {
+    Row(modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(label, Modifier.weight(1f))
+        Text(value, Modifier.weight(1f), textAlign = TextAlign.End)
+    }
+}
+
+@Composable
+private fun Bar(fraction: Double, height: Int = 4) {
+    Box(
+        Modifier.fillMaxWidth().height(height.dp).clip(RoundedCornerShape(50))
+            .background(MaterialTheme.colorScheme.surfaceVariant),
+    ) {
+        Box(
+            Modifier.fillMaxWidth(fraction.toFloat().coerceIn(0f, 1f)).fillMaxHeight()
+                .background(MaterialTheme.colorScheme.primary),
+        )
+    }
+}
+
+@Composable
+private fun AccessScreen(model: MainViewModel, modifier: Modifier, onOpen: () -> Unit) {
+    val context = LocalContext.current
+    val commands = PERMISSIONS.map { "pm grant ${context.packageName} $it" }
+    Box(modifier) {
+        Page {
+            item {
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        painterResource(R.drawable.ic_plug), null, Modifier.size(64.dp),
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        stringResource(R.string.access_title),
+                        style = MaterialTheme.typography.headlineSmall,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(stringResource(R.string.access_text), textAlign = TextAlign.Center)
+                }
+            }
+            item {
+                val ok = model.access
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (ok) MaterialTheme.colorScheme.primaryContainer
+                    else MaterialTheme.colorScheme.errorContainer,
+                ) {
+                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            stringResource(if (ok) R.string.access_granted else R.string.access_denied),
+                            Modifier.weight(1f),
+                        )
+                        Button(onClick = { if (ok) onOpen() else model.checkAccess() }) {
+                            Text(stringResource(if (ok) R.string.open else R.string.check))
+                        }
+                    }
+                }
+            }
+            item { CommandCard(R.string.shizuku_title, R.string.shizuku_text, commands.joinToString("\n")) }
+            item {
+                CommandCard(R.string.adb_title, R.string.adb_text, commands.joinToString("\n") { "adb shell $it" })
+            }
+            item { Text(stringResource(R.string.access_footer), style = MaterialTheme.typography.bodySmall) }
+        }
+    }
+}
+
+@Composable
+private fun CommandCard(title: Int, text: Int, command: String) {
+    val context = LocalContext.current
+    Block {
+        Title(title)
+        Text(stringResource(text))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                command,
+                Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant).padding(12.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            IconButton(onClick = { copy(context, command) }) {
+                Icon(painterResource(R.drawable.ic_copy), stringResource(R.string.copy))
+            }
+        }
+    }
+}
+
+private fun LazyListScope.errorCard(model: MainViewModel) {
+    val error = model.error ?: return
+    item {
+        val context = LocalContext.current
+        Block {
+            Title(R.string.error_title)
+            Text(error.message.orEmpty().take(200))
+            Button(onClick = {
+                val report = listOf(error.message.orEmpty()) + error.output.lineSequence().take(200)
+                copy(context, report.joinToString("\n"))
+            }) { Text(stringResource(R.string.copy_report)) }
+        }
+    }
+}
+
+private fun LazyListScope.summary(model: MainViewModel, data: Data, onAll: () -> Unit, onApp: (Int) -> Unit) {
+    val stats = data.stats
+    val level = model.battery.level
+    item {
+        val context = LocalContext.current
+        Block(primary = true) {
+            Title(R.string.since_unplug)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("$level%", style = MaterialTheme.typography.displayLarge, modifier = Modifier.weight(1f))
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(duration(context, stats.onBatteryMs), style = MaterialTheme.typography.titleLarge)
+                    Text(stringResource(R.string.used, stats.amountUpper, num(stats.dischargeMah, 0)))
+                }
+            }
+            Bar(level / 100.0, 10)
+            Text(
+                stringResource(
+                    R.string.removed_at,
+                    startTime(context, stats.startClock),
+                    Calc.startLevel(level, stats.amountUpper),
+                ),
+            )
+        }
+    }
+    item {
+        Row(Modifier.height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            ScreenCard(
+                R.string.screen_on, stats.screenOnMs, stats.amountScreenOn, stats.screenOnDischargeMah,
+                Modifier.weight(1f).fillMaxHeight(),
+            )
+            ScreenCard(
+                R.string.screen_off, stats.screenOffMs, stats.amountScreenOff, stats.screenOffDischargeMah,
+                Modifier.weight(1f).fillMaxHeight(),
+            )
+        }
+    }
+    item {
+        val context = LocalContext.current
+        val hours = Calc.forecastHours(level, stats)
+        Block {
+            if (hours == null) {
+                Title(R.string.not_enough)
+            } else {
+                Text(
+                    stringResource(R.string.forecast, duration(context, (hours * 3_600_000).toLong())),
+                    style = MaterialTheme.typography.headlineSmall,
+                )
+                Text(stringResource(R.string.forecast_sub))
+            }
+        }
+    }
+    item {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) { Title(R.string.top_apps) }
+            TextButton(onClick = onAll) { Text(stringResource(R.string.all)) }
+        }
+    }
+    items(data.apps.sortedByDescending { it.usage.totalMah }.take(3), key = { it.usage.uid }) {
+        AppItem(it, it.usage.totalMah, null, model.unit, stats) { onApp(it.usage.uid) }
+    }
+}
+
+@Composable
+private fun ScreenCard(title: Int, ms: Long, percent: Int, mah: Double, modifier: Modifier) {
+    val context = LocalContext.current
+    val rate = Calc.rate(percent, mah, ms)
+    Block(modifier) {
+        Title(title)
+        Text(duration(context, ms), style = MaterialTheme.typography.titleLarge)
+        Text(stringResource(R.string.pct_mah, percent, num(mah, 0)))
+        if (rate != null) Text(
+            stringResource(R.string.rate, num(rate.percentPerHour), num(rate.milliAmps, 0)),
+            color = MaterialTheme.colorScheme.primary,
+        )
+    }
+}
+
+@Composable
+private fun amount(mah: Double, unit: Units, stats: Stats): String {
+    val value = small(Calc.convert(mah, unit, stats))
+    return if (unit == Units.MAH) stringResource(R.string.mah_value, value) else "$value%"
+}
+
+@Composable
+private fun AppIcon(row: AppRow) {
+    val icon = row.icon
+    if (icon != null) Image(icon, null, Modifier.size(40.dp))
+    else Icon(painterResource(R.drawable.ic_apps), null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.primary)
+}
+
+@Composable
+private fun AppItem(row: AppRow, mah: Double, fraction: Double?, unit: Units, stats: Stats, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        AppIcon(row)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(row.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(amount(mah, unit, stats))
+            }
+            if (fraction != null) Bar(fraction)
+            Text(
+                stringResource(
+                    R.string.on_off,
+                    amount(row.usage.onMah, unit, stats),
+                    amount(row.usage.offMah, unit, stats),
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+private fun LazyListScope.apps(
+    model: MainViewModel,
+    data: Data,
+    part: Part,
+    onPart: (Part) -> Unit,
+    onApp: (Int) -> Unit,
+) {
+    val stats = data.stats
+    item {
+        val context = LocalContext.current
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                when (model.unit) {
+                    Units.MAH -> stringResource(
+                        R.string.apps_since, startTime(context, stats.startClock), num(stats.dischargeMah, 0),
+                    )
+                    Units.CHARGE -> stringResource(R.string.apps_since_pct, stats.amountUpper)
+                    Units.SHARE -> stringResource(R.string.apps_since_share)
+                },
+            )
+            Segments(Part.entries.map { it.title }, part.ordinal, Modifier.fillMaxWidth()) { onPart(Part.entries[it]) }
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                Segments(
+                    listOf(R.string.unit_mah, R.string.unit_charge, R.string.unit_share),
+                    model.unit.ordinal, Modifier,
+                ) { model.chooseUnit(Units.entries[it]) }
+            }
+        }
+    }
+    val sorted = data.apps.filter { it.usage.value(part) > 0 }.sortedByDescending { it.usage.value(part) }
+    val max = sorted.firstOrNull()?.usage?.value(part) ?: 0.0
+    items(sorted, key = { it.usage.uid }) {
+        val value = it.usage.value(part)
+        AppItem(it, value, if (max > 0) value / max else 0.0, model.unit, stats) { onApp(it.usage.uid) }
+    }
+}
+
+@Composable
+private fun Segments(labels: List<Int>, selected: Int, modifier: Modifier, onSelect: (Int) -> Unit) {
+    SingleChoiceSegmentedButtonRow(modifier) {
+        labels.forEachIndexed { i, label ->
+            SegmentedButton(
+                selected = i == selected,
+                onClick = { onSelect(i) },
+                shape = SegmentedButtonDefaults.itemShape(i, labels.size),
+                icon = {},
+            ) { Text(stringResource(label), maxLines = 1) }
+        }
+    }
+}
+
+private val COMPONENT_NAMES = mapOf(
+    "screen" to R.string.c_screen, "cpu" to R.string.c_cpu, "audio" to R.string.c_audio,
+    "video" to R.string.c_video, "camera" to R.string.c_camera, "gnss" to R.string.c_gnss,
+    "sensors" to R.string.c_sensors, "wakelock" to R.string.c_wakelock,
+    "flashlight" to R.string.c_flashlight, "wifi" to R.string.c_wifi,
+    "bluetooth" to R.string.c_bluetooth, "mobile_radio" to R.string.c_mobile,
+)
+
+private fun LazyListScope.detail(model: MainViewModel, stats: Stats, row: AppRow) {
+    val app = row.usage
+    item {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            AppIcon(row)
+            Column {
+                Text(row.name, style = MaterialTheme.typography.titleLarge)
+                row.packageName?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            }
+        }
+    }
+    item {
+        val context = LocalContext.current
+        Block(primary = true) {
+            Text(stringResource(R.string.mah_value, small(app.totalMah)), style = MaterialTheme.typography.displaySmall)
+            Text(
+                stringResource(
+                    R.string.detail_summary,
+                    small(Calc.convert(app.totalMah, Units.CHARGE, stats)),
+                    small(Calc.convert(app.totalMah, Units.SHARE, stats)),
+                    startTime(context, stats.startClock),
+                ),
+            )
+            val sum = app.onMah + app.offMah
+            Row(
+                Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(50))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+            ) {
+                if (app.onMah > 0) Box(
+                    Modifier.weight((app.onMah / sum).toFloat()).fillMaxHeight()
+                        .background(MaterialTheme.colorScheme.primary),
+                )
+                if (app.offMah > 0) Box(
+                    Modifier.weight((app.offMah / sum).toFloat()).fillMaxHeight()
+                        .background(MaterialTheme.colorScheme.tertiary),
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "${stringResource(R.string.tab_on)}: ${amount(app.onMah, model.unit, stats)}",
+                    Modifier.weight(1f),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    "${stringResource(R.string.tab_off)}: ${amount(app.offMah, model.unit, stats)}",
+                    Modifier.weight(1f),
+                    color = MaterialTheme.colorScheme.tertiary,
+                    textAlign = TextAlign.End,
+                )
+            }
+        }
+    }
+    val (big, rest) = app.components.entries.filter { it.value > 0 }.partition { it.value >= 0.1 }
+    val parts = big.sortedByDescending { it.value }.map { it.key to it.value } +
+        listOfNotNull(rest.sumOf { it.value }.takeIf { it > 0 }?.let { "" to it })
+    if (parts.isNotEmpty()) item {
+        Block {
+            Title(R.string.made_of)
+            val max = parts.maxOf { it.second }
+            parts.forEach { (key, value) ->
+                val name = if (key.isEmpty()) stringResource(R.string.c_other)
+                else COMPONENT_NAMES[key]?.let { stringResource(it) } ?: key
+                Line(name, stringResource(R.string.mah_value, small(value)))
+                Bar(value / max)
+            }
+        }
+    }
+    item {
+        val context = LocalContext.current
+        fun time(ms: Long?) = ms?.takeIf { it > 0 }?.let { duration(context, it) }
+        val rx = (app.mobileRx ?: 0) + (app.wifiRx ?: 0)
+        val tx = (app.mobileTx ?: 0) + (app.wifiTx ?: 0)
+        val radio = time(app.radioMs)?.let { text ->
+            app.radioPercent?.let { context.getString(R.string.a_radio_value, text, num(it, 0)) } ?: text
+        }
+        val lines = listOf(
+            R.string.a_fg to time(app.fgMs),
+            R.string.a_fgs to time(app.fgsMs),
+            R.string.a_bg to time(app.bgMs),
+            R.string.a_radio to radio,
+            R.string.a_wakeups to app.wakeups?.takeIf { it > 0 }?.toString(),
+            R.string.a_traffic to if (rx + tx > 0) "${bytes(context, rx)} ↓ · ${bytes(context, tx)} ↑" else null,
+        ).filter { it.second != null }
+        if (lines.isNotEmpty()) Block {
+            Title(R.string.activity)
+            lines.forEach { (label, value) -> Line(stringResource(label), value.orEmpty()) }
+        }
+    }
+}
+
+/** Values of BatteryManager.BATTERY_HEALTH_*. */
+private fun healthName(health: Int) = when (health) {
+    2 -> R.string.h_good
+    3 -> R.string.h_overheat
+    4 -> R.string.h_dead
+    5 -> R.string.h_overvoltage
+    6 -> R.string.h_failure
+    7 -> R.string.h_cold
+    else -> R.string.h_unknown
+}
+
+private fun LazyListScope.battery(model: MainViewModel) {
+    val history = model.history
+    item {
+        var edit by remember { mutableStateOf(false) }
+        Block {
+            Title(R.string.capacity)
+            val capacity = history.capacity()
+            Text(
+                if (capacity == null) stringResource(R.string.collecting)
+                else stringResource(R.string.mah_value, num(capacity, 0)),
+                style = MaterialTheme.typography.displaySmall,
+            )
+            if (capacity == null) {
+                val done = history.estimates().size.coerceAtMost(3)
+                Text(stringResource(R.string.estimate_hint))
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    repeat(3) { i -> Box(Modifier.weight(1f)) { Bar(if (i < done) 1.0 else 0.0, 8) } }
+                }
+                Text(stringResource(R.string.progress, done))
+                Text(stringResource(R.string.current_drop, history.currentDrop()))
+            }
+            HorizontalDivider()
+            Line(
+                stringResource(R.string.rated),
+                if (model.ratedMah > 0) stringResource(R.string.mah_value, num(model.ratedMah.toDouble(), 0))
+                else stringResource(R.string.set_value),
+                Modifier.clickable { edit = true },
+            )
+            Line(
+                stringResource(R.string.firmware),
+                model.data?.stats?.capacityMah?.let { stringResource(R.string.mah_value, num(it, 0)) } ?: "—",
+            )
+            Line(stringResource(R.string.health), stringResource(healthName(model.battery.health)))
+        }
+        if (edit) {
+            var text by remember { mutableStateOf(if (model.ratedMah > 0) model.ratedMah.toString() else "") }
+            AlertDialog(
+                onDismissRequest = { edit = false },
+                title = { Text(stringResource(R.string.rated)) },
+                text = {
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { value -> text = value.filter { it.isDigit() }.take(6) },
+                        suffix = { Text(stringResource(R.string.unit_mah)) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        model.saveRated(text.toIntOrNull() ?: 0)
+                        edit = false
+                    }) { Text(stringResource(R.string.ok)) }
+                },
+                dismissButton = { TextButton(onClick = { edit = false }) { Text(stringResource(R.string.cancel)) } },
+            )
+        }
+    }
+    item {
+        Block {
+            Title(R.string.cycles)
+            Text("≈ " + num(history.cycles, 2, 2), style = MaterialTheme.typography.displaySmall)
+            history.firstTime?.let { Text(stringResource(R.string.since_date, shortDate(it))) }
+            Text(stringResource(R.string.cycles_text))
+            HorizontalDivider()
+            val system = model.battery.cycles
+            if (system == null) Text(stringResource(R.string.system_cycles_na))
+            else Line(stringResource(R.string.system_cycles), system.toString())
+        }
+    }
+}
