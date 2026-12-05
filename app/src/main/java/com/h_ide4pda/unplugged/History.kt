@@ -51,6 +51,12 @@ data class History(
     /** Median of the last three estimates; null until there are three. */
     fun capacity(): Double? = estimates().takeLast(3).takeIf { it.size == 3 }?.sorted()?.get(1)
 
+    /** Time of the first snapshot of the current session. */
+    fun currentStart(): Long? {
+        val last = snapshots.lastOrNull() ?: return null
+        return snapshots.filter { it.session == last.session }.minOf { it.time }
+    }
+
     fun currentDrop(): Int {
         val last = snapshots.lastOrNull() ?: return 0
         val part = discharge(snapshots.filter { it.session == last.session })

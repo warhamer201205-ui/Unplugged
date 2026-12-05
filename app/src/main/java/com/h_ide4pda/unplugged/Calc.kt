@@ -20,6 +20,34 @@ object Calc {
         return level / rate.percentPerHour
     }
 
+    /** Hours left at the average drain since unplugging, screen on and off together. */
+    fun overallHours(level: Int, stats: Stats): Double? {
+        val drop = startLevel(level, stats.amountUpper) - level
+        if (stats.onBatteryMs < 3_600_000L || drop < 2) return null
+        return level / (drop / (stats.onBatteryMs / 3_600_000.0))
+    }
+
+    /**
+     * Drain that no row accounts for. The total is measured against Computed drain; in the
+     * "% charge" unit against Discharge, so that all rows add up to the level drop.
+     * Global has no overall figure per screen state, so on/off are differences too.
+     */
+    fun unallocated(stats: Stats, unit: Units): AppUsage {
+        val whole = if (unit == Units.CHARGE) stats.dischargeMah else stats.computedDrainMah
+        val total = (whole - stats.apps.sumOf { it.totalMah }).coerceAtLeast(0.0)
+        val known = stats.globalRest.filterValues { it <= total }
+        val unexplained = (total - known.values.sum()).coerceAtLeast(0.0)
+        return AppUsage(
+            uid = UNALLOCATED_UID,
+            totalMah = total,
+            onMah = (stats.screenOnDischargeMah - stats.apps.sumOf { it.onMah }).coerceAtLeast(0.0),
+            offMah = (stats.screenOffDischargeMah - stats.apps.sumOf { it.offMah }).coerceAtLeast(0.0),
+            components = known + (UNEXPLAINED to unexplained),
+        )
+    }
+
+    const val UNEXPLAINED = "unexplained"
+
     fun convert(mah: Double, unit: Units, stats: Stats): Double = when (unit) {
         Units.MAH -> mah
         Units.CHARGE -> if (stats.dischargeMah > 0) mah / stats.dischargeMah * stats.amountUpper else 0.0

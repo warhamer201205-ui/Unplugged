@@ -29,8 +29,13 @@ fun duration(context: Context, ms: Long): String {
 /** "2026-12-05-19-08-49" → local clock time; the date is added when it is not today. */
 fun startTime(context: Context, raw: String): String {
     val date = runCatching { SimpleDateFormat("yyyy-MM-dd-HH-mm-ss", Locale.US).parse(raw) }.getOrNull() ?: return raw
-    val time = DateFormat.getTimeFormat(context).format(date)
-    return if (DateUtils.isToday(date.time)) time else "${shortDate(date.time)}, $time"
+    return clock(context, date.time)
+}
+
+/** Clock time, with the date when it is not today. */
+fun clock(context: Context, time: Long): String {
+    val text = DateFormat.getTimeFormat(context).format(Date(time))
+    return if (DateUtils.isToday(time)) text else "${shortDate(time)}, $text"
 }
 
 fun shortDate(time: Long): String =

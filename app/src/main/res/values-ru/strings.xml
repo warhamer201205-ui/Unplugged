@@ -25,7 +25,6 @@
     <string name="pct_mah">%1$d%% · %2$s мА·ч</string>
     <string name="rate">%1$s%%/ч · ~%2$s мА</string>
     <string name="forecast">≈ %1$s экрана</string>
-    <string name="forecast_sub" formatted="false">до 0% при текущем расходе</string>
     <string name="not_enough">Мало данных</string>
     <string name="top_apps">Больше всего расходуют</string>
     <string name="all">Все</string>
@@ -41,7 +40,6 @@
     <string name="on_off">экран вкл %1$s · выкл %2$s</string>
     <string name="system_processes">Системные процессы</string>
     <string name="and_more">%1$s и ещё %2$d</string>
-    <string name="detail_title">Подробно</string>
     <string name="detail_summary">%1$s%% заряда · %2$s%% всего расхода с %3$s</string>
     <string name="made_of">Из чего складывается</string>
     <string name="activity">Активность</string>
@@ -64,7 +62,6 @@
     <string name="a_radio">Мобильная сеть активна</string>
     <string name="a_radio_value">%1$s · %2$s%% времени</string>
     <string name="a_wakeups">Пробуждений модема</string>
-    <string name="a_traffic">Трафик</string>
     <string name="size_b">%s Б</string>
     <string name="size_kb">%s КБ</string>
     <string name="size_mb">%s МБ</string>
@@ -75,7 +72,6 @@
     <string name="collecting">Копим данные</string>
     <string name="estimate_hint" formatted="false">Своя оценка появится после трёх разрядов хотя бы на 50% каждый</string>
     <string name="progress">%1$d из 3</string>
-    <string name="current_drop">Текущий разряд: %1$d из 50%%</string>
     <string name="mah_value">%s мА·ч</string>
     <string name="rated">Заявленная</string>
     <string name="set_value">Указать</string>
@@ -89,12 +85,18 @@
     <string name="h_cold">Переохлаждение</string>
     <string name="h_unknown">Неизвестно</string>
     <string name="cycles">Циклы</string>
-    <string name="since_date">с %s</string>
-    <string name="cycles_text" formatted="false">Считаем сами: сумма всех разрядов, делённая на 100%.</string>
-    <string name="system_cycles">Счётчик системы</string>
-    <string name="system_cycles_na">Счётчик системы — недоступен</string>
     <string name="ok">ОК</string>
     <string name="cancel">Отмена</string>
     <string name="error_title">Не удалось прочитать статистику</string>
     <string name="copy_report">Скопировать отчёт</string>
+    <string name="forecast_sub" formatted="false">до 0% при текущем расходе</string>
+    <string name="forecast_all">≈ %1$s в целом</string>
+    <string name="forecast_all_sub">при таком же использовании, как с момента зарядки</string>
+    <string name="unallocated">Не распределено по приложениям</string>
+    <string name="c_unexplained">Без расшифровки</string>
+    <string name="a_mobile_data">Мобильные данные</string>
+    <string name="a_wifi">Wi-Fi</string>
+    <string name="current_drop">Текущий замер с %1$s: %2$d из 50%%</string>
+    <string name="system_cycles_sub">по данным системы, за всё время</string>
+    <string name="system_cycles_na">Система не сообщает число циклов</string>
 </resources>

@@ -80,7 +80,13 @@ fun AppRoot(model: MainViewModel) {
         return
     }
 
-    val selected = model.data?.apps?.firstOrNull { it.usage.uid == detail }
+    val unallocatedName = stringResource(R.string.unallocated)
+    fun unallocatedRow(stats: Stats) =
+        AppRow(Calc.unallocated(stats, model.unit), unallocatedName, null, null)
+    val selected = model.data?.let { data ->
+        if (detail == UNALLOCATED_UID) unallocatedRow(data.stats)
+        else data.apps.firstOrNull { it.usage.uid == detail }
+    }
     BackHandler(enabled = selected != null || tab != Tab.SUMMARY) {
         if (selected != null) detail = null else tab = Tab.SUMMARY
     }
@@ -88,7 +94,9 @@ fun AppRoot(model: MainViewModel) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(if (selected != null) R.string.detail_title else tab.title)) },
+                title = {
+                    Text(selected?.name ?: stringResource(tab.title), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                },
                 navigationIcon = {
                     if (selected != null) IconButton(onClick = { detail = null }) {
                         Icon(painterResource(R.drawable.ic_back), stringResource(R.string.back))
@@ -136,7 +144,7 @@ fun AppRoot(model: MainViewModel) {
                 }
                 else -> Page(appsList) {
                     errorCard(model)
-                    apps(model, data, part, { part = it }, { detail = it })
+                    apps(model, data, unallocatedRow(data.stats), part, { part = it }, { detail = it })
                 }
             }
         }
@@ -321,19 +329,13 @@ private fun LazyListScope.summary(model: MainViewModel, data: Data, onAll: () ->
     }
     item {
         val context = LocalContext.current
-        val hours = Calc.forecastHours(level, stats)
         Block {
-            if (hours == null) {
-                Title(R.string.not_enough)
-            } else {
-                Text(
-                    stringResource(R.string.forecast, duration(context, (hours * 3_600_000).toLong())),
-                    style = MaterialTheme.typography.headlineSmall,
-                )
-                Text(stringResource(R.string.forecast_sub))
-            }
+            Forecast(Calc.forecastHours(level, stats), R.string.forecast, R.string.forecast_sub)
+            HorizontalDivider()
+            Forecast(Calc.overallHours(level, stats), R.string.forecast_all, R.string.forecast_all_sub)
         }
     }
+
     item {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) { Title(R.string.top_apps) }
@@ -342,6 +344,19 @@ private fun LazyListScope.summary(model: MainViewModel, data: Data, onAll: () ->
     }
     items(data.apps.sortedByDescending { it.usage.totalMah }.take(3), key = { it.usage.uid }) {
         AppItem(it, it.usage.totalMah, null, model.unit, stats) { onApp(it.usage.uid) }
+    }
+}
+
+@Composable
+private fun Forecast(hours: Double?, value: Int, caption: Int) {
+    val context = LocalContext.current
+    Column {
+        Text(
+            if (hours == null) stringResource(R.string.not_enough)
+            else stringResource(value, duration(context, (hours * 3_600_000).toLong())),
+            style = MaterialTheme.typography.headlineSmall,
+        )
+        Text(stringResource(caption), style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -370,7 +385,9 @@ private fun amount(mah: Double, unit: Units, stats: Stats): String {
 private fun AppIcon(row: AppRow) {
     val icon = row.icon
     if (icon != null) Image(icon, null, Modifier.size(40.dp))
-    else Icon(painterResource(R.drawable.ic_apps), null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.primary)
+    else Icon(
+        painterResource(if (row.usage.uid == UNALLOCATED_UID) R.drawable.ic_battery else R.drawable.ic_apps), null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 @Composable
@@ -403,6 +420,7 @@ private fun AppItem(row: AppRow, mah: Double, fraction: Double?, unit: Units, st
 private fun LazyListScope.apps(
     model: MainViewModel,
     data: Data,
+    unallocated: AppRow,
     part: Part,
     onPart: (Part) -> Unit,
     onApp: (Int) -> Unit,
@@ -435,6 +453,13 @@ private fun LazyListScope.apps(
         val value = it.usage.value(part)
         AppItem(it, value, if (max > 0) value / max else 0.0, model.unit, stats) { onApp(it.usage.uid) }
     }
+    // Not part of the sorting and not compared with the apps.
+    item(key = UNALLOCATED_UID) {
+        Column {
+            HorizontalDivider()
+            AppItem(unallocated, unallocated.usage.value(part), null, model.unit, stats) { onApp(UNALLOCATED_UID) }
+        }
+    }
 }
 
 @Composable
@@ -457,6 +482,7 @@ private val COMPONENT_NAMES = mapOf(
     "sensors" to R.string.c_sensors, "wakelock" to R.string.c_wakelock,
     "flashlight" to R.string.c_flashlight, "wifi" to R.string.c_wifi,
     "bluetooth" to R.string.c_bluetooth, "mobile_radio" to R.string.c_mobile,
+    Calc.UNEXPLAINED to R.string.c_unexplained,
 )
 
 private fun LazyListScope.detail(model: MainViewModel, stats: Stats, row: AppRow) {
@@ -465,7 +491,6 @@ private fun LazyListScope.detail(model: MainViewModel, stats: Stats, row: AppRow
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             AppIcon(row)
             Column {
-                Text(row.name, style = MaterialTheme.typography.titleLarge)
                 row.packageName?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             }
         }
@@ -477,7 +502,13 @@ private fun LazyListScope.detail(model: MainViewModel, stats: Stats, row: AppRow
             Text(
                 stringResource(
                     R.string.detail_summary,
-                    small(Calc.convert(app.totalMah, Units.CHARGE, stats)),
+                    small(
+                        Calc.convert(
+                            if (app.uid == UNALLOCATED_UID) Calc.unallocated(stats, Units.CHARGE).totalMah
+                            else app.totalMah,
+                            Units.CHARGE, stats,
+                        ),
+                    ),
                     small(Calc.convert(app.totalMah, Units.SHARE, stats)),
                     startTime(context, stats.startClock),
                 ),
@@ -529,8 +560,8 @@ private fun LazyListScope.detail(model: MainViewModel, stats: Stats, row: AppRow
     item {
         val context = LocalContext.current
         fun time(ms: Long?) = ms?.takeIf { it > 0 }?.let { duration(context, it) }
-        val rx = (app.mobileRx ?: 0) + (app.wifiRx ?: 0)
-        val tx = (app.mobileTx ?: 0) + (app.wifiTx ?: 0)
+        fun traffic(rx: Long?, tx: Long?) =
+            if ((rx ?: 0) + (tx ?: 0) > 0) "${bytes(context, rx ?: 0)} ↓ · ${bytes(context, tx ?: 0)} ↑" else null
         val radio = time(app.radioMs)?.let { text ->
             app.radioPercent?.let { context.getString(R.string.a_radio_value, text, num(it, 0)) } ?: text
         }
@@ -540,7 +571,8 @@ private fun LazyListScope.detail(model: MainViewModel, stats: Stats, row: AppRow
             R.string.a_bg to time(app.bgMs),
             R.string.a_radio to radio,
             R.string.a_wakeups to app.wakeups?.takeIf { it > 0 }?.toString(),
-            R.string.a_traffic to if (rx + tx > 0) "${bytes(context, rx)} ↓ · ${bytes(context, tx)} ↑" else null,
+            R.string.a_mobile_data to traffic(app.mobileRx, app.mobileTx),
+            R.string.a_wifi to traffic(app.wifiRx, app.wifiTx),
         ).filter { it.second != null }
         if (lines.isNotEmpty()) Block {
             Title(R.string.activity)
@@ -579,7 +611,9 @@ private fun LazyListScope.battery(model: MainViewModel) {
                     repeat(3) { i -> Box(Modifier.weight(1f)) { Bar(if (i < done) 1.0 else 0.0, 8) } }
                 }
                 Text(stringResource(R.string.progress, done))
-                Text(stringResource(R.string.current_drop, history.currentDrop()))
+                val context = LocalContext.current
+                val start = history.currentStart()?.let { clock(context, it) } ?: "—"
+                Text(stringResource(R.string.current_drop, start, history.currentDrop()))
             }
             HorizontalDivider()
             Line(
@@ -621,13 +655,13 @@ private fun LazyListScope.battery(model: MainViewModel) {
     item {
         Block {
             Title(R.string.cycles)
-            Text("≈ " + num(history.cycles, 2, 2), style = MaterialTheme.typography.displaySmall)
-            history.firstTime?.let { Text(stringResource(R.string.since_date, shortDate(it))) }
-            Text(stringResource(R.string.cycles_text))
-            HorizontalDivider()
             val system = model.battery.cycles
-            if (system == null) Text(stringResource(R.string.system_cycles_na))
-            else Line(stringResource(R.string.system_cycles), system.toString())
+            if (system == null) {
+                Text(stringResource(R.string.system_cycles_na))
+            } else {
+                Text(num(system.toDouble(), 0), style = MaterialTheme.typography.displaySmall)
+                Text(stringResource(R.string.system_cycles_sub))
+            }
         }
     }
 }

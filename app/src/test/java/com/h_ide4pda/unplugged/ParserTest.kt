@@ -99,6 +99,28 @@ Statistics since last charge:
         assertEquals(1.8, h.cycles, 1e-9)
     }
 
+    @Test fun overallForecast() {
+        val s = Parser.parse(sample)
+        assertEquals(84 / (16 / (18_033_930 / 3_600_000.0)), Calc.overallHours(84, s)!!, 1e-9)
+        assertNull(Calc.overallHours(84, s.copy(onBatteryMs = 3_599_999)))
+        assertNull(Calc.overallHours(84, s.copy(amountUpper = 1)))
+    }
+
+    @Test fun unallocatedOnRealDump() {
+        val file = File("../fixtures/batterystats_charged.txt")
+        assumeTrue("no real dump in fixtures/", file.exists())
+        val s = Parser.parse(file.readText())
+        for (unit in listOf(Units.SHARE, Units.CHARGE)) {
+            val rest = Calc.unallocated(s, unit)
+            val sum = (s.apps + rest).sumOf { Calc.convert(it.totalMah, unit, s) }
+            assertEquals(if (unit == Units.SHARE) 100.0 else s.amountUpper.toDouble(), sum, 0.1)
+            assertEquals(rest.totalMah, rest.components.values.sum(), 1e-6)
+        }
+        val rest = Calc.unallocated(s, Units.MAH)
+        println("unallocated=${rest.totalMah} on=${rest.onMah} off=${rest.offMah} components=${rest.components}")
+        println("globalRest=${s.globalRest}")
+    }
+
     /** Values below are read by eye from the dump captured on the phone. */
     @Test fun realDump() {
         val file = File("../fixtures/batterystats_charged.txt")

@@ -3,6 +3,7 @@ package com.h_ide4pda.unplugged
 /** Pure Kotlin parser of `dumpsys batterystats --charged`. Unknown lines are ignored. */
 
 const val SYSTEM_UID = -1
+const val UNALLOCATED_UID = -2
 
 data class AppUsage(
     val uid: Int,
@@ -37,6 +38,8 @@ data class Stats(
     val capacityMah: Double?,
     val computedDrainMah: Double,
     val apps: List<AppUsage>,
+    /** Per component of the Global block: the part dumpsys did not hand out to any UID. */
+    val globalRest: Map<String, Double> = emptyMap(),
 )
 
 object Parser {
@@ -50,6 +53,7 @@ object Parser {
     private val COMPONENT = Regex("""(?<![\w:])([A-Za-z_]+(?::[A-Za-z_]+)*)=(\d+(?:\.\d+)?(?:[Ee]-?\d+)?)""")
     private val TRAFFIC = Regex("""(\d+(?:[.,]\d+)?)\s*([KMGT]?B) received, (\d+(?:[.,]\d+)?)\s*([KMGT]?B) sent""")
     private val CAPACITY = Regex("""Capacity: (\d+(?:\.\d+)?), Computed drain: (\d+(?:\.\d+)?)""")
+    private val GLOBAL_LINE = Regex("""^([A-Za-z_]+): (\d+(?:\.\d+)?(?:[Ee]-?\d+)?) apps: (\d+(?:\.\d+)?(?:[Ee]-?\d+)?)""")
     private val PERCENT = Regex("""\((\d+(?:[.,]\d+)?)%\)""")
 
     fun duration(text: String): Long = DURATION.findAll(text).sumOf {
@@ -91,13 +95,29 @@ object Parser {
         var computed = 0.0
         var powerUid: Int? = null
         var netUid: Int? = null
-
+        var inGlobal = false
+        val globalRest = LinkedHashMap<String, Double>()
         for (line in text.lineSequence()) {
             val t = line.trim()
             keys.firstOrNull { t.startsWith(it) }?.let { common.putIfAbsent(it, t.substring(it.length).trim()) }
             if (capacity == null) CAPACITY.find(t)?.let {
                 capacity = it.groupValues[1].toDouble()
                 computed = it.groupValues[2].toDouble()
+            }
+
+            if (t == "Global") {
+                inGlobal = true
+                continue
+            }
+            if (inGlobal) {
+                val m = GLOBAL_LINE.find(t)
+                if (m != null) {
+                    val rest = m.groupValues[2].toDouble() - m.groupValues[3].toDouble()
+                    if (rest > 0) globalRest[m.groupValues[1]] = rest
+                    continue
+                }
+                // The totals come first; the screen on/off breakdowns that follow are not needed.
+                inGlobal = false
             }
 
             val uidLine = UID_LINE.find(line)
@@ -165,6 +185,7 @@ object Parser {
             capacityMah = capacity,
             computedDrainMah = computed,
             apps = apps.values.toList(),
+            globalRest = globalRest,
         )
     }
 
