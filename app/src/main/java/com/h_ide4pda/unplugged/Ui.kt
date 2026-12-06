@@ -33,6 +33,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import kotlinx.coroutines.launch
 
 private enum class Tab(val title: Int, val icon: Int) {
     SUMMARY(R.string.nav_summary, R.drawable.ic_summary),
@@ -59,7 +60,10 @@ fun AppRoot(model: MainViewModel) {
     var detail by rememberSaveable { mutableStateOf<Int?>(null) }
     var showAccess by rememberSaveable { mutableStateOf(!model.access) }
     var part by rememberSaveable { mutableStateOf(Part.TOTAL) }
+    val summaryList = rememberLazyListState()
     val appsList = rememberLazyListState()
+    val batteryList = rememberLazyListState()
+    val scope = rememberCoroutineScope()
 
     LifecycleResumeEffect(Unit) {
         model.refresh()
@@ -115,8 +119,19 @@ fun AppRoot(model: MainViewModel) {
                     NavigationBarItem(
                         selected = tab == it,
                         onClick = {
-                            tab = it
-                            detail = null
+                            if (tab != it) {
+                                tab = it
+                                detail = null
+                            } else if (selected != null) {
+                                detail = null
+                            } else {
+                                val list = when (it) {
+                                    Tab.SUMMARY -> summaryList
+                                    Tab.APPS -> appsList
+                                    Tab.BATTERY -> batteryList
+                                }
+                                scope.launch { list.animateScrollToItem(0) }
+                            }
                         },
                         icon = { Icon(painterResource(it.icon), null) },
                         label = { Text(stringResource(it.title)) },
@@ -133,12 +148,12 @@ fun AppRoot(model: MainViewModel) {
             val data = model.data
             when {
                 selected != null && data != null -> Page { detail(model, data.stats, selected) }
-                tab == Tab.BATTERY -> Page {
+                tab == Tab.BATTERY -> Page(batteryList) {
                     errorCard(model)
                     battery(model)
                 }
                 data == null -> Page { errorCard(model) }
-                tab == Tab.SUMMARY -> Page {
+                tab == Tab.SUMMARY -> Page(summaryList) {
                     errorCard(model)
                     summary(model, data, onAll = { tab = Tab.APPS }, onApp = { detail = it })
                 }
@@ -405,7 +420,8 @@ private fun AppItem(row: AppRow, mah: Double, fraction: Double?, unit: Units, st
             }
             if (fraction != null) Bar(fraction)
             Text(
-                stringResource(
+                if (row.usage.uid == UNALLOCATED_UID) stringResource(R.string.unallocated_sub)
+                else stringResource(
                     R.string.on_off,
                     amount(row.usage.onMah, unit, stats),
                     amount(row.usage.offMah, unit, stats),
@@ -447,18 +463,12 @@ private fun LazyListScope.apps(
             }
         }
     }
-    val sorted = data.apps.filter { it.usage.value(part) > 0 }.sortedByDescending { it.usage.value(part) }
+    val sorted = (data.apps + unallocated).filter { it.usage.value(part) > 0 }
+        .sortedByDescending { it.usage.value(part) }
     val max = sorted.firstOrNull()?.usage?.value(part) ?: 0.0
     items(sorted, key = { it.usage.uid }) {
         val value = it.usage.value(part)
         AppItem(it, value, if (max > 0) value / max else 0.0, model.unit, stats) { onApp(it.usage.uid) }
-    }
-    // Not part of the sorting and not compared with the apps.
-    item(key = UNALLOCATED_UID) {
-        Column {
-            HorizontalDivider()
-            AppItem(unallocated, unallocated.usage.value(part), null, model.unit, stats) { onApp(UNALLOCATED_UID) }
-        }
     }
 }
 
