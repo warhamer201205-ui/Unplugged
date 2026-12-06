@@ -43,4 +43,6 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
     implementation("androidx.work:work-runtime-ktx:2.10.5")
     testImplementation("junit:junit:4.13.2")
+    // The Android stubs of org.json do nothing in unit tests.
+    testImplementation("org.json:json:20231013")
 }

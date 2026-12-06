@@ -106,6 +106,13 @@ Statistics since last charge:
         assertNull(Calc.overallHours(84, s.copy(amountUpper = 1)))
     }
 
+    /** vivo keeps the session when topping up to 80%: 75% spent in 18 h 04 min, level now 80%. */
+    @Test fun overallForecastAfterTopUp() {
+        val s = Parser.parse(sample).copy(amountUpper = 75, onBatteryMs = (18 * 60 + 4) * 60_000L)
+        assertEquals(80 / (75 / (18 + 4 / 60.0)), Calc.overallHours(80, s)!!, 1e-9)
+        assertEquals(19.27, Calc.overallHours(80, s)!!, 0.01)
+    }
+
     @Test fun unallocatedOnRealDump() {
         val file = File("../fixtures/batterystats_charged.txt")
         assumeTrue("no real dump in fixtures/", file.exists())

@@ -40,6 +40,8 @@ data class Stats(
     val apps: List<AppUsage>,
     /** Per component of the Global block: the part dumpsys did not hand out to any UID. */
     val globalRest: Map<String, Double> = emptyMap(),
+    /** Set for own sessions only; the system statistics do not know it. */
+    val startLevel: Int? = null,
 )
 
 object Parser {

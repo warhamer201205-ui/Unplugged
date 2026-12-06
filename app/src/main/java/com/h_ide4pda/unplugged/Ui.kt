@@ -59,6 +59,7 @@ fun AppRoot(model: MainViewModel) {
     var tab by rememberSaveable { mutableStateOf(Tab.SUMMARY) }
     var detail by rememberSaveable { mutableStateOf<Int?>(null) }
     var showAccess by rememberSaveable { mutableStateOf(!model.access) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
     var part by rememberSaveable { mutableStateOf(Part.TOTAL) }
     val summaryList = rememberLazyListState()
     val appsList = rememberLazyListState()
@@ -81,6 +82,15 @@ fun AppRoot(model: MainViewModel) {
                 model.refresh()
             }
         }
+        return
+    }
+
+    if (showSettings) {
+        BackHandler { showSettings = false }
+        SettingsScreen(model, onBack = { showSettings = false }, onAccess = {
+            showSettings = false
+            showAccess = true
+        })
         return
     }
 
@@ -107,8 +117,13 @@ fun AppRoot(model: MainViewModel) {
                     }
                 },
                 actions = {
-                    if (selected == null && tab == Tab.SUMMARY) IconButton(onClick = { showAccess = true }) {
-                        Icon(painterResource(R.drawable.ic_settings), stringResource(R.string.access_settings))
+                    if (selected == null && tab == Tab.SUMMARY) {
+                        IconButton(onClick = { showSettings = true }) {
+                            Icon(painterResource(R.drawable.ic_gear), stringResource(R.string.settings_title))
+                        }
+                        IconButton(onClick = { showAccess = true }) {
+                            Icon(painterResource(R.drawable.ic_settings), stringResource(R.string.access_settings))
+                        }
                     }
                 },
             )
@@ -311,6 +326,7 @@ private fun LazyListScope.summary(model: MainViewModel, data: Data, onAll: () ->
     val level = model.battery.level
     item {
         val context = LocalContext.current
+        var ask by remember { mutableStateOf(false) }
         Block(primary = true) {
             Title(R.string.since_unplug)
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -325,19 +341,26 @@ private fun LazyListScope.summary(model: MainViewModel, data: Data, onAll: () ->
                 stringResource(
                     R.string.removed_at,
                     startTime(context, stats.startClock),
-                    Calc.startLevel(level, stats.amountUpper),
+                    stats.startLevel ?: Calc.startLevel(level, stats.amountUpper),
                 ),
             )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(
+                    onClick = { ask = true },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onPrimaryContainer),
+                ) { Text(stringResource(R.string.restart)) }
+            }
+            if (ask) RestartDialog(model) { ask = false }
         }
     }
     item {
         Row(Modifier.height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             ScreenCard(
-                R.string.screen_on, stats.screenOnMs, stats.amountScreenOn, stats.screenOnDischargeMah,
+                R.string.screen_on, R.drawable.ic_smartphone, stats.screenOnMs, stats.amountScreenOn, stats.screenOnDischargeMah,
                 Modifier.weight(1f).fillMaxHeight(),
             )
             ScreenCard(
-                R.string.screen_off, stats.screenOffMs, stats.amountScreenOff, stats.screenOffDischargeMah,
+                R.string.screen_off, R.drawable.ic_dark_mode, stats.screenOffMs, stats.amountScreenOff, stats.screenOffDischargeMah,
                 Modifier.weight(1f).fillMaxHeight(),
             )
         }
@@ -345,9 +368,24 @@ private fun LazyListScope.summary(model: MainViewModel, data: Data, onAll: () ->
     item {
         val context = LocalContext.current
         Block {
-            Forecast(Calc.forecastHours(level, stats), R.string.forecast, R.string.forecast_sub)
-            HorizontalDivider()
-            Forecast(Calc.overallHours(level, stats), R.string.forecast_all, R.string.forecast_all_sub)
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Box(
+                    Modifier.size(40.dp).clip(RoundedCornerShape(50))
+                        .background(MaterialTheme.colorScheme.tertiaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painterResource(R.drawable.ic_schedule), null, Modifier.size(20.dp),
+                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                    )
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Title(R.string.forecast_title)
+                    Forecast(Calc.forecastHours(level, stats), R.string.forecast, R.string.forecast_sub)
+                    HorizontalDivider()
+                    Forecast(Calc.overallHours(level, stats), R.string.forecast_all, R.string.forecast_all_sub)
+                }
+            }
         }
     }
 
@@ -376,11 +414,18 @@ private fun Forecast(hours: Double?, value: Int, caption: Int) {
 }
 
 @Composable
-private fun ScreenCard(title: Int, ms: Long, percent: Int, mah: Double, modifier: Modifier) {
+private fun ScreenCard(title: Int, icon: Int, ms: Long, percent: Int, mah: Double, modifier: Modifier) {
     val context = LocalContext.current
     val rate = Calc.rate(percent, mah, ms)
     Block(modifier) {
-        Title(title)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(painterResource(icon), null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                stringResource(title),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         Text(duration(context, ms), style = MaterialTheme.typography.titleLarge)
         Text(stringResource(R.string.pct_mah, percent, num(mah, 0)))
         if (rate != null) Text(
@@ -674,4 +719,109 @@ private fun LazyListScope.battery(model: MainViewModel) {
             }
         }
     }
+}
+
+@Composable
+private fun SettingsScreen(model: MainViewModel, onBack: () -> Unit, onAccess: () -> Unit) {
+    val labels = mapOf(
+        StatusIcon.STATIC to R.string.st_static,
+        StatusIcon.SCREEN_TIME to R.string.st_screen,
+        StatusIcon.REMAINING to R.string.st_remaining,
+        StatusIcon.CURRENT to R.string.st_current,
+    )
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(stringResource(R.string.settings_title)) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(painterResource(R.drawable.ic_back), stringResource(R.string.back))
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        Box(Modifier.padding(padding)) {
+            Page {
+                item {
+                    Block {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(stringResource(R.string.settings_notification), Modifier.weight(1f))
+                            Switch(checked = model.notifyEnabled, onCheckedChange = model::setNotify)
+                        }
+                    }
+                }
+                item {
+                    Block {
+                        Title(R.string.settings_icon)
+                        StatusIcon.entries.forEach { option ->
+                            Row(
+                                Modifier.fillMaxWidth().clickable { model.chooseStatusIcon(option) }.padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                RadioButton(selected = model.statusIcon == option, onClick = null)
+                                Text(stringResource(labels.getValue(option)))
+                            }
+                        }
+                    }
+                }
+                item {
+                    Block {
+                        Title(R.string.settings_limit)
+                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                            CHARGE_LIMITS.forEachIndexed { i, value ->
+                                SegmentedButton(
+                                    selected = model.chargeLimit == value,
+                                    onClick = { model.setLimit(value) },
+                                    shape = SegmentedButtonDefaults.itemShape(i, CHARGE_LIMITS.size),
+                                    icon = {},
+                                ) { Text("$value%", maxLines = 1) }
+                            }
+                        }
+                    }
+                }
+                item {
+                    Block(Modifier.clickable(onClick = onAccess)) { Title(R.string.access_settings) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RestartDialog(model: MainViewModel, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.restart)) },
+        text = {
+            Column {
+                model.pendingAt?.let { at ->
+                    RestartOption(stringResource(R.string.restart_limit, clock(context, at))) {
+                        model.restartFromLimit()
+                        onDismiss()
+                    }
+                }
+                RestartOption(stringResource(R.string.restart_now)) {
+                    model.restartNow()
+                    onDismiss()
+                }
+                RestartOption(stringResource(R.string.restart_system)) {
+                    model.restoreSystem()
+                    onDismiss()
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+    )
+}
+
+@Composable
+private fun RestartOption(text: String, onClick: () -> Unit) {
+    Text(
+        text,
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 14.dp),
+        style = MaterialTheme.typography.bodyLarge,
+    )
 }

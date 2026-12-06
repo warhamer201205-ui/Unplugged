@@ -51,7 +51,14 @@ fun readStats(): Reading {
     }
 }
 
-data class BatteryInfo(val level: Int, val charging: Boolean, val chargeUah: Long, val cycles: Int?, val health: Int)
+data class BatteryInfo(
+    val level: Int,
+    val charging: Boolean,
+    val chargeUah: Long,
+    val cycles: Int?,
+    val health: Int,
+    val currentUa: Long,
+)
 
 fun readBattery(context: Context): BatteryInfo {
     val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -64,6 +71,7 @@ fun readBattery(context: Context): BatteryInfo {
         chargeUah = manager.getLongProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER),
         cycles = cycles.takeIf { it > 0 },
         health = extra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_UNKNOWN),
+        currentUa = manager.getLongProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW),
     )
 }
 

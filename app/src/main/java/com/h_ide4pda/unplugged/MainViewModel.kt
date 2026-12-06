@@ -41,6 +41,61 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var ratedMah by mutableIntStateOf(prefs.getInt("rated", 0))
         private set
 
+    var statusIcon by mutableStateOf(AppSettings.statusIcon(app))
+        private set
+    var notifyEnabled by mutableStateOf(AppSettings.notifyEnabled(app))
+        private set
+
+    var chargeLimit by mutableIntStateOf(AppSettings.chargeLimit(app))
+        private set
+    var pendingAt by mutableStateOf<Long?>(null)
+        private set
+
+    fun setLimit(value: Int) {
+        chargeLimit = value
+        AppSettings.setChargeLimit(getApplication(), value)
+    }
+
+    private fun syncSession() {
+        pendingAt = SessionStore.get(getApplication()).pending?.atMs
+    }
+
+    /** "From the last charge to the limit": the stored snapshot becomes the start. */
+    fun restartFromLimit() {
+        SessionStore.edit(getApplication()) { it.applyPending() }
+        refresh()
+    }
+
+    /** "From this moment": a snapshot now. */
+    fun restartNow() {
+        val context = getApplication<Application>()
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val raw = readStats().stats
+                    SessionStore.edit(context) { it.startNow(raw, System.currentTimeMillis(), readBattery(context).level) }
+                }
+            }
+            refresh()
+        }
+    }
+
+    fun restoreSystem() {
+        SessionStore.edit(getApplication()) { it.copy(active = null) }
+        refresh()
+    }
+
+    fun chooseStatusIcon(value: StatusIcon) {
+        statusIcon = value
+        AppSettings.setStatusIcon(getApplication(), value)
+    }
+
+    fun setNotify(value: Boolean) {
+        notifyEnabled = value
+        AppSettings.setNotifyEnabled(getApplication(), value)
+        NotificationService.sync(getApplication())
+    }
+
     fun chooseUnit(value: Units) {
         unit = value
         prefs.edit().putString("unit", value.name).apply()
@@ -52,7 +107,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun checkAccess() {
-        access = hasAccess(getApplication())
+        val now = hasAccess(getApplication())
+        if (now != access) {
+            access = now
+            NotificationService.sync(getApplication())
+        }
     }
 
     fun refresh() {
@@ -67,11 +126,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val (newData, newHistory) = withContext(Dispatchers.IO) {
                     val reading = readStats()
                     raw = reading.raw
-                    val stats = reading.stats
-                    val history = HistoryStore.record(context, stats, readBattery(context))
+                    val history = HistoryStore.record(context, reading.stats, readBattery(context))
+                    // Own session: show current minus the snapshot; drop it if the system reset.
+                    SessionStore.edit(context) { it.validFor(reading.stats) }
+                    val stats = SessionStore.get(context).shown(reading.stats)
                     Data(stats, stats.apps.map(::describe)) to history
                 }
                 data = newData
+                syncSession()
                 history = newHistory
                 error = null
             } catch (e: Exception) {

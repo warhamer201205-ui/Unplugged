@@ -20,11 +20,16 @@ object Calc {
         return level / rate.percentPerHour
     }
 
-    /** Hours left at the average drain since unplugging, screen on and off together. */
+    /**
+     * Hours left at the average drain since unplugging, screen on and off together.
+     * The spent percentage is "Amount discharged (upper bound)", the same number as in the header.
+     * It must not be derived from start level − current level: vivo keeps the statistics when
+     * the phone is topped up to the 80% limit, so the start level is not known.
+     */
     fun overallHours(level: Int, stats: Stats): Double? {
-        val drop = startLevel(level, stats.amountUpper) - level
-        if (stats.onBatteryMs < 3_600_000L || drop < 2) return null
-        return level / (drop / (stats.onBatteryMs / 3_600_000.0))
+        val spent = stats.amountUpper
+        if (stats.onBatteryMs < 3_600_000L || spent < 2) return null
+        return level / (spent / (stats.onBatteryMs / 3_600_000.0))
     }
 
     /**
