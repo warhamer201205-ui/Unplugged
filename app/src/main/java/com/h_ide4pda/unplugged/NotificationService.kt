@@ -53,6 +53,8 @@ class NotificationService : Service() {
     private var snapshotting = false
     private var lastStatus = -1
     private var retryAfter = 0L
+    private var chargeNotifiedAt = 0L
+    private var chargeNotifiedLevel = -1
 
     @Volatile private var last: Notification? = null
 
@@ -63,6 +65,21 @@ class NotificationService : Service() {
             update()
             handler.postDelayed(this, TICK_MS)
         }
+    }
+
+    /** Samples while a cable is connected: every 5 s with the screen on, every 30 s with it off. No wakelock. */
+    private val chargeTick = object : Runnable {
+        override fun run() {
+            if (wasCharging != true) return
+            ChargeRecorder.sample(this@NotificationService)
+            update(throttle = true)
+            handler.postDelayed(this, if (power.isInteractive) CHARGE_SCREEN_ON_MS else CHARGE_SCREEN_OFF_MS)
+        }
+    }
+
+    private fun restartChargeTicks() {
+        handler.removeCallbacks(chargeTick)
+        if (wasCharging == true) handler.post(chargeTick)
     }
 
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> handler.post { update() } }
@@ -150,6 +167,7 @@ class NotificationService : Service() {
             screenSince = null
             handler.removeCallbacks(tick)
         }
+        restartChargeTicks()
         update()
     }
 
@@ -161,11 +179,17 @@ class NotificationService : Service() {
         val charging = plugType != 0
         val plugChanged = wasCharging != null && wasCharging != charging
         val levelChanged = level != lastLevel
+        val firstEvent = wasCharging == null
         val statusChanged = status != lastStatus
         wasCharging = charging
         lastLevel = level
         lastStatus = status
         trackCharging(level, plugType, status)
+        if (plugChanged || firstEvent) restartChargeTicks()
+        if (!charging) {
+            handler.removeCallbacks(chargeTick)
+            ChargeRecorder.sample(this)
+        }
         if (!levelChanged && !plugChanged && !statusChanged) return
         // Unplugging starts a new session: read it right away.
         maybeRead(plugChanged && !charging)
@@ -194,18 +218,14 @@ class NotificationService : Service() {
         }
     }
 
-    private fun update() {
+    private fun update(throttle: Boolean = false) {
         val now = SystemClock.elapsedRealtime()
         val battery = readBattery(this)
         val s = stats
         val style = AppSettings.statusIcon(this)
         val static = Icon.createWithResource(this, R.drawable.ic_stat_unplugged)
         val notification = when {
-            battery.charging -> build(
-                getString(R.string.notif_charging, battery.level),
-                getString(R.string.notif_charging_text),
-                if (style == StatusIcon.CURRENT) textIcon(current(battery)) else static,
-            )
+            battery.charging -> chargingNotification(battery, style, static, now, throttle) ?: return
             s == null -> build(
                 getString(if (failed) R.string.notif_error else R.string.notif_loading), null, static,
             )
@@ -227,6 +247,7 @@ class NotificationService : Service() {
                     StatusIcon.SCREEN_TIME -> textIcon(screenText(screenMs))
                     StatusIcon.REMAINING -> textIcon(remainingText(hours))
                     StatusIcon.CURRENT -> textIcon(current(battery))
+                    StatusIcon.POWER -> static
                 }
                 build(
                     getString(R.string.notif_title, duration(this, screenMs), startTime(this, shown.startClock)),
@@ -239,7 +260,7 @@ class NotificationService : Service() {
         manager.notify(ID, notification)
     }
 
-    private fun build(title: String, text: String?, icon: Icon): Notification {
+    private fun build(title: String, text: String?, icon: Icon, progress: Pair<Int, Int>? = null): Notification {
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
@@ -254,7 +275,43 @@ class NotificationService : Service() {
             .setCategory(Notification.CATEGORY_STATUS)
             .setContentIntent(open)
             .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+            .apply { if (progress != null) setProgress(progress.second, progress.first, false) }
             .build()
+    }
+
+    /**
+     * "Зарядка 23 Вт · 64% → 80% через ≈ 12 мин" / "+1 290 мА·ч · 34 °C", progress toward the limit.
+     * Rebuilt when the percentage changes and otherwise at most once per 30 s; null = leave as is.
+     */
+    private fun chargingNotification(
+        battery: BatteryInfo, style: StatusIcon, static: Icon, now: Long, throttle: Boolean,
+    ): Notification? {
+        if (throttle && battery.level == chargeNotifiedLevel && now - chargeNotifiedAt < CHARGE_NOTIFY_MS) return null
+        chargeNotifiedAt = now
+        chargeNotifiedLevel = battery.level
+        val limit = AppSettings.chargeLimit(this)
+        val log = ChargeStore.get(this).current
+        val last = log?.samples?.lastOrNull()
+        val watts = last?.let { ChargeMath.powerW(it.ma, it.volt) } ?: 0.0
+        val gain = if (log != null && last != null && log.startCounterUah > 0 && last.counterUah > 0)
+            (last.counterUah - log.startCounterUah) / 1000.0 else null
+        val reached = battery.level >= limit
+        val title = if (reached) getString(R.string.notif_charged_to, limit) else {
+            val eta = log?.let { ChargeMath.eta(it, limit, capacityFor(this, stats?.capacityMah)) }
+            val power = if (last != null && last.ma > 0) getString(R.string.notif_charging_w, num(watts)) else getString(R.string.notif_charging_plain)
+            if (eta != null) getString(R.string.notif_charging_eta, power, battery.level, limit, eta.toInt().coerceAtLeast(1))
+            else getString(R.string.notif_charging_noeta, power, battery.level, limit)
+        }
+        val text = listOfNotNull(
+            gain?.let { getString(R.string.notif_charging_gain, num(it, 0)) },
+            last?.let { getString(R.string.notif_charging_temp, num(it.tempC)) },
+        ).joinToString(" · ").ifEmpty { null }
+        val icon = when {
+            style == StatusIcon.POWER && last != null && last.ma > 0 && !reached -> textIcon(getString(R.string.icon_w, watts.toInt()))
+            style == StatusIcon.CURRENT -> textIcon(current(battery))
+            else -> static
+        }
+        return build(title, text, icon, battery.level.coerceAtMost(limit) to limit)
     }
 
     /**
@@ -370,6 +427,9 @@ class NotificationService : Service() {
         private const val TICK_MS = 60_000L
         private const val STALE_MS = 20 * 60_000L
         private const val RETRY_MS = 5 * 60_000L
+        private const val CHARGE_SCREEN_ON_MS = 5_000L
+        private const val CHARGE_SCREEN_OFF_MS = 30_000L
+        private const val CHARGE_NOTIFY_MS = 30_000L
         private const val SESSION_CHANNEL = "session"
         const val QUESTION_ID = 2
 

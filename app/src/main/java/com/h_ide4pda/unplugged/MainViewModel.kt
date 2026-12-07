@@ -51,6 +51,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var pendingAt by mutableStateOf<Long?>(null)
         private set
 
+    /** Called on every ACTION_BATTERY_CHANGED while the screen is open. */
+    fun pollBattery() {
+        battery = readBattery(getApplication())
+    }
+
     fun setLimit(value: Int) {
         chargeLimit = value
         AppSettings.setChargeLimit(getApplication(), value)

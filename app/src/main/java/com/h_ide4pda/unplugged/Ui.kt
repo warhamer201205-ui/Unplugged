@@ -25,12 +25,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.launch
@@ -61,6 +63,18 @@ fun AppRoot(model: MainViewModel) {
     var showAccess by rememberSaveable { mutableStateOf(!model.access) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var part by rememberSaveable { mutableStateOf(Part.TOTAL) }
+    var showStats by rememberSaveable { mutableStateOf(false) }
+    val charging = model.battery.charging
+    LaunchedEffect(charging) { if (!charging) showStats = false }
+    val chargingScreen = charging && tab == Tab.SUMMARY && !showStats
+    val appContext = LocalContext.current
+    DisposableEffect(Unit) {
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context, i: android.content.Intent) = model.pollBattery()
+        }
+        appContext.registerReceiver(receiver, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED), Context.RECEIVER_NOT_EXPORTED)
+        onDispose { appContext.unregisterReceiver(receiver) }
+    }
     val summaryList = rememberLazyListState()
     val appsList = rememberLazyListState()
     val batteryList = rememberLazyListState()
@@ -101,15 +115,15 @@ fun AppRoot(model: MainViewModel) {
         if (detail == UNALLOCATED_UID) unallocatedRow(data.stats)
         else data.apps.firstOrNull { it.usage.uid == detail }
     }
-    BackHandler(enabled = selected != null || tab != Tab.SUMMARY) {
-        if (selected != null) detail = null else tab = Tab.SUMMARY
+    BackHandler(enabled = selected != null || tab != Tab.SUMMARY || (charging && showStats)) {
+        if (selected != null) detail = null else if (tab != Tab.SUMMARY) tab = Tab.SUMMARY else showStats = false
     }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(selected?.name ?: stringResource(tab.title), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(selected?.name ?: stringResource(if (chargingScreen) R.string.charging_title else tab.title), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 },
                 navigationIcon = {
                     if (selected != null) IconButton(onClick = { detail = null }) {
@@ -139,6 +153,8 @@ fun AppRoot(model: MainViewModel) {
                                 detail = null
                             } else if (selected != null) {
                                 detail = null
+                            } else if (it == Tab.SUMMARY && charging && showStats) {
+                                showStats = false
                             } else {
                                 val list = when (it) {
                                     Tab.SUMMARY -> summaryList
@@ -167,6 +183,7 @@ fun AppRoot(model: MainViewModel) {
                     errorCard(model)
                     battery(model)
                 }
+                chargingScreen -> ChargingScreen(model, summaryList) { showStats = true }
                 data == null -> Page { errorCard(model) }
                 tab == Tab.SUMMARY -> Page(summaryList) {
                     errorCard(model)
@@ -182,7 +199,7 @@ fun AppRoot(model: MainViewModel) {
 }
 
 @Composable
-private fun Page(state: LazyListState = rememberLazyListState(), content: LazyListScope.() -> Unit) {
+internal fun Page(state: LazyListState = rememberLazyListState(), content: LazyListScope.() -> Unit) {
     LazyColumn(
         state = state,
         modifier = Modifier.fillMaxSize(),
@@ -193,9 +210,10 @@ private fun Page(state: LazyListState = rememberLazyListState(), content: LazyLi
 }
 
 @Composable
-private fun Block(
+internal fun Block(
     modifier: Modifier = Modifier,
     primary: Boolean = false,
+    padding: Dp = 20.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Card(
@@ -206,15 +224,15 @@ private fun Block(
             else MaterialTheme.colorScheme.surfaceContainer,
         ),
     ) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+        Column(Modifier.padding(padding), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
     }
 }
 
 @Composable
-private fun Title(id: Int) = Text(stringResource(id), style = MaterialTheme.typography.titleMedium)
+internal fun Title(id: Int) = Text(stringResource(id), style = MaterialTheme.typography.titleMedium)
 
 @Composable
-private fun Line(label: String, value: String, modifier: Modifier = Modifier) {
+internal fun Line(label: String, value: String, modifier: Modifier = Modifier) {
     Row(modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(label, Modifier.weight(1f))
         Text(value, Modifier.weight(1f), textAlign = TextAlign.End)
@@ -222,7 +240,7 @@ private fun Line(label: String, value: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun Bar(fraction: Double, height: Int = 4) {
+internal fun Bar(fraction: Double, height: Int = 4) {
     Box(
         Modifier.fillMaxWidth().height(height.dp).clip(RoundedCornerShape(50))
             .background(MaterialTheme.colorScheme.surfaceVariant),
@@ -417,15 +435,16 @@ private fun Forecast(hours: Double?, value: Int, caption: Int) {
 private fun ScreenCard(title: Int, icon: Int, ms: Long, percent: Int, mah: Double, modifier: Modifier) {
     val context = LocalContext.current
     val rate = Calc.rate(percent, mah, ms)
-    Block(modifier) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(painterResource(icon), null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(
-                stringResource(title),
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+    Block(modifier, padding = 14.dp) {
+        // Icon above the label: the label keeps the theme style and stays on one line.
+        Icon(painterResource(icon), null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            stringResource(title),
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false,
+        )
         Text(duration(context, ms), style = MaterialTheme.typography.titleLarge)
         Text(stringResource(R.string.pct_mah, percent, num(mah, 0)))
         if (rate != null) Text(
@@ -653,13 +672,17 @@ private fun LazyListScope.battery(model: MainViewModel) {
         var edit by remember { mutableStateOf(false) }
         Block {
             Title(R.string.capacity)
-            val capacity = history.capacity()
+            val chargeAverage = ChargeMath.averageCapacity(ChargeStore.state.value.estimates)
+            val capacity = chargeAverage?.first ?: history.capacity()
             Text(
                 if (capacity == null) stringResource(R.string.collecting)
+                else if (chargeAverage != null) stringResource(R.string.cap_average, num(capacity, 0))
                 else stringResource(R.string.mah_value, num(capacity, 0)),
                 style = MaterialTheme.typography.displaySmall,
             )
-            if (capacity == null) {
+            if (chargeAverage != null) {
+                Text(pluralStringResource(R.plurals.cap_by_charges, chargeAverage.second, chargeAverage.second))
+            } else if (capacity == null) {
                 val done = history.estimates().size.coerceAtMost(3)
                 Text(stringResource(R.string.estimate_hint))
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -728,6 +751,7 @@ private fun SettingsScreen(model: MainViewModel, onBack: () -> Unit, onAccess: (
         StatusIcon.SCREEN_TIME to R.string.st_screen,
         StatusIcon.REMAINING to R.string.st_remaining,
         StatusIcon.CURRENT to R.string.st_current,
+        StatusIcon.POWER to R.string.st_power,
     )
     Scaffold(
         topBar = {

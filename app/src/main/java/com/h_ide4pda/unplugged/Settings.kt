@@ -3,7 +3,7 @@ package com.h_ide4pda.unplugged
 import android.content.Context
 
 /** What the small status bar icon of the persistent notification shows. */
-enum class StatusIcon { STATIC, SCREEN_TIME, REMAINING, CURRENT }
+enum class StatusIcon { STATIC, SCREEN_TIME, REMAINING, CURRENT, POWER }
 
 object AppSettings {
     private fun prefs(context: Context) = context.getSharedPreferences("settings", 0)
