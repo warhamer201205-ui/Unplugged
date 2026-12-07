@@ -88,4 +88,41 @@ class ChargeTest {
         )
         assertEquals(d, ChargeJson.fromJson(ChargeJson.toJson(d)))
     }
+
+    /** One sample per 5 s at 4 V; [ma] of 5000 is 20 W. */
+    private fun series(vararg ma: Double, screen: (Int) -> Boolean = { false }) =
+        ma.mapIndexed { i, a -> ChargeSample(i * 5_000L, 50, a, 4.0, 30.0, 0, screen(i)) }
+
+    @Test fun smoothingAveragesThreeSamples() {
+        val s = series(1000.0, 2000.0, 3000.0, 4000.0)
+        assertEquals(12.0, ChargeMath.smoothedW(s), 0.001)
+        assertEquals(4.0, ChargeMath.smoothedW(s, 0), 0.001)
+    }
+
+    @Test fun longDipStaysVisible() {
+        val s = series(7000.0, 7000.0, 0.0, 0.0, 0.0, 7000.0)
+        assertEquals(0.0, ChargeMath.smoothedW(s, 4), 0.001)
+    }
+
+    @Test fun sparseSamplesAreNotAveraged() {
+        val s = listOf(sample(0, 50, 5000.0, 0), sample(1, 50, 0.0, 0))
+        assertEquals(0.0, ChargeMath.smoothedW(s), 0.001)
+    }
+
+    @Test fun peakIsOfSmoothedLine() {
+        val s = series(3000.0, 3000.0, 9000.0, 3000.0)
+        assertEquals(20.0, ChargeMath.avgPeakW(s).second, 0.001)
+    }
+
+    @Test fun screenIntervals() {
+        val s = series(0.0, 0.0, 0.0, 0.0, 0.0, 0.0) { it in setOf(0, 1, 4) }
+        assertEquals(listOf(0L to 10_000L, 20_000L to 25_000L), ChargeMath.screenOnIntervals(s))
+    }
+
+    @Test fun netCurrentSign() {
+        assertEquals(-300.0, ChargeMath.netMa(-300_000, false, false, 1, null), 0.01)
+        assertEquals(300.0, ChargeMath.netMa(-300_000, false, false, -1, null), 0.01)
+        assertEquals(-300.0, ChargeMath.netMa(300_000, false, true, 0, null), 0.01)
+        assertEquals(0.0, ChargeMath.netMa(0, false, false, 1, null), 0.0)
+    }
 }

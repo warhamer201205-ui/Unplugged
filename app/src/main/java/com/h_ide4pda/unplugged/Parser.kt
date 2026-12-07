@@ -22,6 +22,8 @@ data class AppUsage(
     val radioMs: Long? = null,
     val radioPercent: Double? = null,
     val wakeups: Long? = null,
+    /** dumpsys gave no screen on/off lines for this app; only the screen component counts as "on". */
+    val noSplit: Boolean = false,
 )
 
 data class Stats(
@@ -99,6 +101,7 @@ object Parser {
         var netUid: Int? = null
         var inGlobal = false
         val globalRest = LinkedHashMap<String, Double>()
+        val split = HashSet<Int>()
         for (line in text.lineSequence()) {
             val t = line.trim()
             keys.firstOrNull { t.startsWith(it) }?.let { common.putIfAbsent(it, t.substring(it.length).trim()) }
@@ -146,6 +149,7 @@ object Parser {
             }
             val current = powerUid
             if (current != null) {
+                if (t.startsWith("(on battery, screen")) split += current
                 if (t.startsWith("(") || COMPONENT.find(t)?.range?.first == 0) {
                     addComponents(apps, current, t)
                     continue
@@ -186,7 +190,10 @@ object Parser {
             amountScreenOff = int("Amount discharged while screen off:"),
             capacityMah = capacity,
             computedDrainMah = computed,
-            apps = apps.values.toList(),
+            apps = apps.values.map {
+                if (it.uid in split || it.totalMah <= 0) it
+                else it.copy(onMah = it.components["screen"] ?: 0.0, noSplit = true)
+            },
             globalRest = globalRest,
         )
     }

@@ -62,6 +62,12 @@ private fun copy(context: Context, text: String) {
 fun AppRoot(model: MainViewModel) {
     var tab by rememberSaveable { mutableStateOf(Tab.SUMMARY) }
     var detail by rememberSaveable { mutableStateOf<Int?>(null) }
+    var charge by rememberSaveable { mutableStateOf<Long?>(null) }
+    var expanded by rememberSaveable { mutableStateOf<Long?>(null) }
+    val chargeList = remember(charge) { LazyListState() }
+    val historyContext = LocalContext.current
+    LaunchedEffect(Unit) { ChargeHistoryStore.get(historyContext) }
+    val openCharge = ChargeHistoryStore.state.value.firstOrNull { it.startAt == charge }
     var showAccess by rememberSaveable { mutableStateOf(!model.access) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var part by rememberSaveable { mutableStateOf(Part.TOTAL) }
@@ -90,6 +96,19 @@ fun AppRoot(model: MainViewModel) {
     // Also refresh when the screen changes.
     LaunchedEffect(tab) { model.refresh() }
 
+    // The full screen chart follows its charge: running, just unplugged, or from the history.
+    expanded?.let { id ->
+        val stored = ChargeStore.state.value
+        val chart = stored.current?.takeIf { it.connectedAt == id }?.chartData()
+            ?: ChargeHistoryStore.state.value.firstOrNull { it.startAt == id }?.chartData()
+            ?: stored.paused?.takeIf { it.connectedAt == id }?.chartData()
+        if (chart != null) {
+            ExpandedChart(chart) { expanded = null }
+            return
+        }
+        expanded = null
+    }
+
     if (showAccess || !model.access) {
         BackHandler(enabled = model.access) { showAccess = false }
         Scaffold { padding ->
@@ -117,8 +136,9 @@ fun AppRoot(model: MainViewModel) {
         if (detail == UNALLOCATED_UID) unallocatedRow(data.stats)
         else data.apps.firstOrNull { it.usage.uid == detail }
     }
+    val inCharge = tab == Tab.BATTERY && openCharge != null
     BackHandler(enabled = selected != null || tab != Tab.SUMMARY || (charging && showStats)) {
-        if (selected != null) detail = null else if (tab != Tab.SUMMARY) tab = Tab.SUMMARY else showStats = false
+        if (selected != null) detail = null else if (inCharge) charge = null else if (tab != Tab.SUMMARY) tab = Tab.SUMMARY else showStats = false
     }
 
     Scaffold(
@@ -128,7 +148,7 @@ fun AppRoot(model: MainViewModel) {
                     Text(selected?.name ?: stringResource(if (chargingScreen) R.string.charging_title else tab.title), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 },
                 navigationIcon = {
-                    if (selected != null) IconButton(onClick = { detail = null }) {
+                    if (selected != null || inCharge) IconButton(onClick = { if (selected != null) detail = null else charge = null }) {
                         Icon(painterResource(R.drawable.ic_back), stringResource(R.string.back))
                     }
                 },
@@ -150,8 +170,11 @@ fun AppRoot(model: MainViewModel) {
                             if (tab != it) {
                                 tab = it
                                 detail = null
+                                charge = null
                             } else if (selected != null) {
                                 detail = null
+                            } else if (it == Tab.BATTERY && charge != null) {
+                                charge = null
                             } else if (it == Tab.SUMMARY && charging && showStats) {
                                 showStats = false
                             } else {
@@ -178,11 +201,13 @@ fun AppRoot(model: MainViewModel) {
             val data = model.data
             when {
                 selected != null && data != null -> Page { detail(model, data.stats, selected) }
+                inCharge -> Page(chargeList) { chargeDetail(openCharge!!) { expanded = it } }
                 tab == Tab.BATTERY -> Page(batteryList) {
                     errorCard(model)
                     battery(model)
+                    chargeHistory(ChargeHistoryStore.state.value) { charge = it }
                 }
-                chargingScreen -> ChargingScreen(model, summaryList) { showStats = true }
+                chargingScreen -> ChargingScreen(model, summaryList, { showStats = true }) { expanded = it }
                 data == null -> Page { errorCard(model) }
                 tab == Tab.SUMMARY -> Page(summaryList) {
                     errorCard(model)
@@ -484,6 +509,7 @@ private fun AppItem(row: AppRow, mah: Double, fraction: Double?, unit: Units, st
             if (fraction != null) Bar(fraction)
             Text(
                 if (row.usage.uid == UNALLOCATED_UID) stringResource(R.string.unallocated_sub)
+                else if (row.usage.noSplit) stringResource(R.string.no_split)
                 else stringResource(
                     R.string.on_off,
                     amount(row.usage.onMah, unit, stats),
@@ -586,32 +612,37 @@ private fun LazyListScope.detail(model: MainViewModel, stats: Stats, row: AppRow
                     startTime(context, stats.startClock),
                 ),
             )
-            val sum = app.onMah + app.offMah
-            Row(
-                Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(50))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-            ) {
-                if (app.onMah > 0) Box(
-                    Modifier.weight((app.onMah / sum).toFloat()).fillMaxHeight()
-                        .background(MaterialTheme.colorScheme.primary),
-                )
-                if (app.offMah > 0) Box(
-                    Modifier.weight((app.offMah / sum).toFloat()).fillMaxHeight()
-                        .background(MaterialTheme.colorScheme.tertiary),
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    "${stringResource(R.string.tab_on)}: ${amount(app.onMah, model.unit, stats)}",
-                    Modifier.weight(1f),
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Text(
-                    "${stringResource(R.string.tab_off)}: ${amount(app.offMah, model.unit, stats)}",
-                    Modifier.weight(1f),
-                    color = MaterialTheme.colorScheme.tertiary,
-                    textAlign = TextAlign.End,
-                )
+            if (app.noSplit) {
+                if (app.onMah > 0) Text("${stringResource(R.string.tab_on)}: ${amount(app.onMah, model.unit, stats)}")
+                Text(stringResource(R.string.no_split))
+            } else {
+                val sum = app.onMah + app.offMah
+                Row(
+                    Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(50))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                ) {
+                    if (app.onMah > 0) Box(
+                        Modifier.weight((app.onMah / sum).toFloat()).fillMaxHeight()
+                            .background(MaterialTheme.colorScheme.primary),
+                    )
+                    if (app.offMah > 0) Box(
+                        Modifier.weight((app.offMah / sum).toFloat()).fillMaxHeight()
+                            .background(MaterialTheme.colorScheme.tertiary),
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "${stringResource(R.string.tab_on)}: ${amount(app.onMah, model.unit, stats)}",
+                        Modifier.weight(1f),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        "${stringResource(R.string.tab_off)}: ${amount(app.offMah, model.unit, stats)}",
+                        Modifier.weight(1f),
+                        color = MaterialTheme.colorScheme.tertiary,
+                        textAlign = TextAlign.End,
+                    )
+                }
             }
         }
     }

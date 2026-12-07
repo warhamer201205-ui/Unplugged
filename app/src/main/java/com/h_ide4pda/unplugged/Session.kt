@@ -53,21 +53,39 @@ data class ChargeState(
     val limitReached: Boolean = false,
     val unplugAtMs: Long? = null,
     val unplugLevel: Int? = null,
-)
+    /** Gain of the earlier connections of the same (glued) charge. */
+    val carriedGain: Int = 0,
+    /** The limit was already handled in this charge: no second question or reset. */
+    val decided: Boolean = false,
+) {
+    fun gain(level: Int) = carriedGain + level - connectLevel
+}
 
 data class SessionState(
     val active: Active? = null,
     val pending: SessionSnap? = null,
     val charge: ChargeState = ChargeState(),
 ) {
-    /** A new connection: the old question and its snapshot are dropped. */
-    fun connect(level: Int, source: ChargeSource) = copy(
-        charge = ChargeState(connected = true, connectLevel = level, source = source),
-        pending = null,
-    )
+    /** A new charge drops the old question and its snapshot; a continued one keeps them. */
+    fun connect(level: Int, source: ChargeSource, now: Long = System.currentTimeMillis()): SessionState {
+        val at = charge.unplugAtMs
+        val was = charge.unplugLevel
+        if (at == null || was == null || !canResume(at, was, now, level)) {
+            return copy(charge = ChargeState(connected = true, connectLevel = level, source = source), pending = null)
+        }
+        return copy(
+            charge = ChargeState(
+                connected = true, connectLevel = level, source = source,
+                limitReached = charge.decided, carriedGain = charge.gain(was), decided = charge.decided,
+            ),
+        )
+    }
 
     fun disconnect(now: Long, level: Int) = copy(
-        charge = charge.copy(connected = false, limitReached = false, unplugAtMs = now, unplugLevel = level),
+        charge = charge.copy(
+            connected = false, limitReached = false, unplugAtMs = now, unplugLevel = level,
+            decided = charge.decided || (charge.limitReached && charge.gain(level) > 0),
+        ),
         active = active?.let { if (it.startedAtMs == null) it.copy(startedAtMs = now, startLevel = level) else it },
     )
 
@@ -175,6 +193,7 @@ object StatsJson {
         put("total", a.totalMah)
         put("on", a.onMah)
         put("off", a.offMah)
+        put("noSplit", a.noSplit)
         put("components", JSONObject(a.components as Map<*, *>))
         putOpt("fg", a.fgMs)
         putOpt("bg", a.bgMs)
@@ -220,6 +239,7 @@ object StatsJson {
                     totalMah = a.getDouble("total"),
                     onMah = a.getDouble("on"),
                     offMah = a.getDouble("off"),
+                    noSplit = a.optBoolean("noSplit"),
                     components = a.doubleMap("components"),
                     fgMs = a.long("fg"),
                     bgMs = a.long("bg"),
@@ -269,6 +289,8 @@ object StatsJson {
             put("limitReached", s.charge.limitReached)
             putOpt("unplugAt", s.charge.unplugAtMs)
             putOpt("unplugLevel", s.charge.unplugLevel)
+            put("carried", s.charge.carriedGain)
+            put("decided", s.charge.decided)
         })
     }
 
@@ -290,6 +312,8 @@ object StatsJson {
                 c.getBoolean("limitReached"),
                 c.long("unplugAt"),
                 if (c.has("unplugLevel")) c.getInt("unplugLevel") else null,
+                c.optInt("carried"),
+                c.optBoolean("decided"),
             ),
         )
     }

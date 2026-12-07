@@ -35,12 +35,12 @@
     <string name="tab_on">Screen on</string>
     <string name="tab_off">Screen off</string>
     <string name="unit_mah">mAh</string>
-    <string name="unit_charge" formatted="false">% charge</string>
+    <string name="unit_charge" formatted="false">% of battery</string>
     <string name="unit_share">Share</string>
     <string name="on_off">screen on %1$s · off %2$s</string>
     <string name="system_processes">System processes</string>
     <string name="and_more">%1$s and %2$d more</string>
-    <string name="detail_summary">%1$s%% of charge · %2$s%% of all usage since %3$s</string>
+    <string name="detail_summary">%1$s%% of battery · %2$s%% of all usage since %3$s</string>
     <string name="made_of">What it consists of</string>
     <string name="activity">Activity</string>
     <string name="c_screen">Screen</string>
@@ -142,7 +142,7 @@
     <string name="src_dock">Dock</string>
     <string name="tile_current">Current</string>
     <string name="tile_voltage">Voltage</string>
-    <string name="tile_temp">Temperature</string>
+    <string name="tile_temp">Battery temp.</string>
     <string name="tile_speed">Speed</string>
     <string name="val_ma">%1$s mA</string>
     <string name="val_v">%1$s V</string>
@@ -174,4 +174,32 @@
         <item quantity="one">from %1$d charge</item>
         <item quantity="other">from %1$d charges</item>
     </plurals>
+    <string name="charge_idle">The battery is not charging — the phone runs off the cable</string>
+    <string name="charge_draining">The battery is draining on the cable: −%1$s mA</string>
+    <string name="break_min">break %1$d min</string>
+    <string name="src_pc">PC</string>
+    <string name="charge_history">Charge history</string>
+    <string name="charge_history_empty">No finished charges yet</string>
+    <string name="no_split">The system gave no screen on/off breakdown</string>
+    <string name="max_temp">Max temperature</string>
+    <string name="charge_one">Charge</string>
+    <string name="legend_power">Power, W</string>
+    <string name="legend_temp">Battery temperature, °C</string>
+    <string name="chart_expand">Expand chart</string>
+    <string name="chart_collapse">Collapse chart</string>
+    <string name="chart_hint">Slide a finger over the chart to see the values at that point</string>
+    <string name="chart_screen_on">screen on</string>
+    <string name="chart_screen">Screen</string>
+    <string name="chart_time">Time</string>
+    <string name="chart_level">Level</string>
+    <string name="chart_screen_yes">screen on</string>
+    <string name="chart_screen_no">screen off</string>
+    <string name="chart_plaque_head">%1$s · level %2$d%%</string>
+    <string name="chart_plaque_sub">%1$s W · %2$s °C · %3$s</string>
+    <string name="chart_plaque_line">%1$s · %2$s W · %3$s °C · %4$d%% · %5$s</string>
+    <string name="chart_now_peak">now %1$s W · peak %2$s W</string>
+    <string name="chart_avg_peak">average %1$s W · peak %2$s W</string>
+    <string name="chart_temp_max">max %1$s °C</string>
+    <string name="chart_temp_from_max">%1$s → max %2$s °C</string>
+    <string name="chart_full_title">Charge %1$s–%2$s · %3$d → %4$d%% · %5$s</string>
 </resources>

@@ -53,8 +53,6 @@ class NotificationService : Service() {
     private var snapshotting = false
     private var lastStatus = -1
     private var retryAfter = 0L
-    private var chargeNotifiedAt = 0L
-    private var chargeNotifiedLevel = -1
 
     @Volatile private var last: Notification? = null
 
@@ -72,7 +70,7 @@ class NotificationService : Service() {
         override fun run() {
             if (wasCharging != true) return
             ChargeRecorder.sample(this@NotificationService)
-            update(throttle = true)
+            update()
             handler.postDelayed(this, if (power.isInteractive) CHARGE_SCREEN_ON_MS else CHARGE_SCREEN_OFF_MS)
         }
     }
@@ -218,14 +216,14 @@ class NotificationService : Service() {
         }
     }
 
-    private fun update(throttle: Boolean = false) {
+    private fun update() {
         val now = SystemClock.elapsedRealtime()
         val battery = readBattery(this)
         val s = stats
         val style = AppSettings.statusIcon(this)
         val static = Icon.createWithResource(this, R.drawable.ic_stat_unplugged)
         val notification = when {
-            battery.charging -> chargingNotification(battery, style, static, now, throttle) ?: return
+            battery.charging -> chargingNotification(battery, style, static)
             s == null -> build(
                 getString(if (failed) R.string.notif_error else R.string.notif_loading), null, static,
             )
@@ -269,6 +267,7 @@ class NotificationService : Service() {
             .setSmallIcon(icon)
             .setContentTitle(title)
             .setContentText(text)
+            .apply { if (progress != null && text != null) style = Notification.BigTextStyle().bigText(text) }
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
@@ -280,34 +279,29 @@ class NotificationService : Service() {
     }
 
     /**
-     * "Зарядка 23 Вт · 64% → 80% через ≈ 12 мин" / "+1 290 мА·ч · 34 °C", progress toward the limit.
-     * Rebuilt when the percentage changes and otherwise at most once per 30 s; null = leave as is.
+     * "Зарядка 23 W · 64% → 80% через ≈ 12 мин" / "+1 290 мА·ч · 34 °C", progress toward the limit.
+     * Rebuilt on every sample (5 s with the screen on, 30 s with it off).
      */
-    private fun chargingNotification(
-        battery: BatteryInfo, style: StatusIcon, static: Icon, now: Long, throttle: Boolean,
-    ): Notification? {
-        if (throttle && battery.level == chargeNotifiedLevel && now - chargeNotifiedAt < CHARGE_NOTIFY_MS) return null
-        chargeNotifiedAt = now
-        chargeNotifiedLevel = battery.level
+    private fun chargingNotification(battery: BatteryInfo, style: StatusIcon, static: Icon): Notification {
         val limit = AppSettings.chargeLimit(this)
         val log = ChargeStore.get(this).current
         val last = log?.samples?.lastOrNull()
-        val watts = last?.let { ChargeMath.powerW(it.ma, it.volt) } ?: 0.0
-        val gain = if (log != null && last != null && log.startCounterUah > 0 && last.counterUah > 0)
-            (last.counterUah - log.startCounterUah) / 1000.0 else null
+        val watts = log?.let { ChargeMath.smoothedW(it.samples) } ?: 0.0
+        val gain = log?.let { Glue.gain(it.parts).second }?.takeIf { it != 0L }?.let { it / 1000.0 }
         val reached = battery.level >= limit
         val title = if (reached) getString(R.string.notif_charged_to, limit) else {
             val eta = log?.let { ChargeMath.eta(it, limit, capacityFor(this, stats?.capacityMah)) }
-            val power = if (last != null && last.ma > 0) getString(R.string.notif_charging_w, num(watts)) else getString(R.string.notif_charging_plain)
+            val power = if (watts > 0) getString(R.string.notif_charging_w, num(watts)) else getString(R.string.notif_charging_plain)
             if (eta != null) getString(R.string.notif_charging_eta, power, battery.level, limit, eta.toInt().coerceAtLeast(1))
             else getString(R.string.notif_charging_noeta, power, battery.level, limit)
         }
-        val text = listOfNotNull(
+        val idle = if (reached && log != null) idleText(this, log.samples) else null
+        val text = idle ?: listOfNotNull(
             gain?.let { getString(R.string.notif_charging_gain, num(it, 0)) },
             last?.let { getString(R.string.notif_charging_temp, num(it.tempC)) },
         ).joinToString(" · ").ifEmpty { null }
         val icon = when {
-            style == StatusIcon.POWER && last != null && last.ma > 0 && !reached -> textIcon(getString(R.string.icon_w, watts.toInt()))
+            style == StatusIcon.POWER && watts >= 0.5 && !reached -> textIcon(getString(R.string.icon_w, watts.toInt()))
             style == StatusIcon.CURRENT -> textIcon(current(battery))
             else -> static
         }
@@ -323,14 +317,15 @@ class NotificationService : Service() {
         var state = SessionStore.get(this)
         if (plugged && !state.charge.connected) {
             state = SessionStore.edit(this) { it.connect(level, sourceOf(plugType)) }
-            manager.cancel(QUESTION_ID)
+            // A continued charge keeps its unanswered question.
+            if (state.pending == null) manager.cancel(QUESTION_ID)
         } else if (!plugged && state.charge.connected) {
             state = SessionStore.edit(this) { it.disconnect(System.currentTimeMillis(), level) }
         }
         if (!plugged || state.charge.limitReached || snapshotting) return
         if (!limitReached(plugged, status, level, AppSettings.chargeLimit(this))) return
         if (!hasAccess(this) || SystemClock.elapsedRealtime() < retryAfter) return
-        val gain = level - state.charge.connectLevel
+        val gain = state.charge.gain(level)
         SessionStore.edit(this) { it.copy(charge = it.charge.copy(limitReached = true)) }
         // Plugged in at the limit already: nothing was charged, so there is no new session.
         if (gain <= 0) return
@@ -429,7 +424,6 @@ class NotificationService : Service() {
         private const val RETRY_MS = 5 * 60_000L
         private const val CHARGE_SCREEN_ON_MS = 5_000L
         private const val CHARGE_SCREEN_OFF_MS = 30_000L
-        private const val CHARGE_NOTIFY_MS = 30_000L
         private const val SESSION_CHANNEL = "session"
         const val QUESTION_ID = 2
 
@@ -448,7 +442,9 @@ class NotificationService : Service() {
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_BOOT_COMPLETED) NotificationService.sync(context)
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            NotificationService.sync(context)
+        }
     }
 }
 

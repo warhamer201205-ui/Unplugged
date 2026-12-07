@@ -35,12 +35,12 @@
     <string name="tab_on">Экран вкл</string>
     <string name="tab_off">Экран выкл</string>
     <string name="unit_mah">мА·ч</string>
-    <string name="unit_charge" formatted="false">% заряда</string>
+    <string name="unit_charge" formatted="false">% батареи</string>
     <string name="unit_share">Доля</string>
     <string name="on_off">экран вкл %1$s · выкл %2$s</string>
     <string name="system_processes">Системные процессы</string>
     <string name="and_more">%1$s и ещё %2$d</string>
-    <string name="detail_summary">%1$s%% заряда · %2$s%% всего расхода с %3$s</string>
+    <string name="detail_summary">%1$s%% батареи · %2$s%% от всего расхода с %3$s</string>
     <string name="made_of">Из чего складывается</string>
     <string name="activity">Активность</string>
     <string name="c_screen">Экран</string>
@@ -142,13 +142,13 @@
     <string name="src_dock">Док-станция</string>
     <string name="tile_current">Ток</string>
     <string name="tile_voltage">Напряжение</string>
-    <string name="tile_temp">Температура</string>
+    <string name="tile_temp">Температура АКБ</string>
     <string name="tile_speed">Скорость</string>
     <string name="val_ma">%1$s мА</string>
     <string name="val_v">%1$s В</string>
     <string name="val_c">%1$s °C</string>
     <string name="val_speed">%1$s %%/мин</string>
-    <string name="val_w">%1$s Вт</string>
+    <string name="val_w">%1$s W</string>
     <string name="this_charge">Эта зарядка</string>
     <string name="elapsed">Прошло</string>
     <string name="gained">Прибавка</string>
@@ -161,7 +161,7 @@
     <string name="stats_paused">Статистика разряда на паузе</string>
     <string name="stats_paused_sub">Показать обычную сводку</string>
     <string name="notif_charged_to">Заряжено до %1$d%%</string>
-    <string name="notif_charging_w">Зарядка %1$s Вт</string>
+    <string name="notif_charging_w">Зарядка %1$s W</string>
     <string name="notif_charging_plain">Зарядка</string>
     <string name="notif_charging_eta">%1$s · %2$d%% → %3$d%% через ≈ %4$d мин</string>
     <string name="notif_charging_noeta">%1$s · %2$d%% → %3$d%%</string>
@@ -176,4 +176,32 @@
         <item quantity="many">по %1$d зарядкам</item>
         <item quantity="other">по %1$d зарядкам</item>
     </plurals>
+    <string name="charge_idle">Батарея не заряжается — телефон питается от кабеля</string>
+    <string name="charge_draining">Батарея разряжается на кабеле: −%1$s мА</string>
+    <string name="break_min">перерыв %1$d мин</string>
+    <string name="src_pc">ПК</string>
+    <string name="charge_history">История зарядок</string>
+    <string name="charge_history_empty">Пока нет ни одной завершённой зарядки</string>
+    <string name="no_split">Система не дала разбивку по экрану</string>
+    <string name="max_temp">Макс. температура</string>
+    <string name="charge_one">Зарядка</string>
+    <string name="legend_power">Мощность, W</string>
+    <string name="legend_temp">Температура батареи, °C</string>
+    <string name="chart_expand">Развернуть график</string>
+    <string name="chart_collapse">Свернуть график</string>
+    <string name="chart_hint">Проведите пальцем по графику — плашка покажет значения в этой точке</string>
+    <string name="chart_screen_on">экран включён</string>
+    <string name="chart_screen">Экран</string>
+    <string name="chart_time">Время</string>
+    <string name="chart_level">Заряд</string>
+    <string name="chart_screen_yes">экран вкл</string>
+    <string name="chart_screen_no">экран выкл</string>
+    <string name="chart_plaque_head">%1$s · заряд %2$d%%</string>
+    <string name="chart_plaque_sub">%1$s W · %2$s °C · %3$s</string>
+    <string name="chart_plaque_line">%1$s · %2$s W · %3$s °C · %4$d%% · %5$s</string>
+    <string name="chart_now_peak">сейчас %1$s W · пик %2$s W</string>
+    <string name="chart_avg_peak">средняя %1$s W · пик %2$s W</string>
+    <string name="chart_temp_max">макс %1$s °C</string>
+    <string name="chart_temp_from_max">%1$s → макс %2$s °C</string>
+    <string name="chart_full_title">Зарядка %1$s–%2$s · %3$d → %4$d%% · %5$s</string>
 </resources>

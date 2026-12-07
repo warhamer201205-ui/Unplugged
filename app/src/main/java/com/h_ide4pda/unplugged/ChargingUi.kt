@@ -1,6 +1,19 @@
 package com.h_ide4pda.unplugged
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.roundToInt
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,6 +29,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -32,7 +46,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
@@ -44,13 +57,17 @@ private const val HOT_C = 40.0
 
 /** Replaces the summary while a cable is connected. Everything is drawn in theme colors. */
 @Composable
-fun ChargingScreen(model: MainViewModel, state: LazyListState, onStats: () -> Unit) {
+fun ChargingScreen(model: MainViewModel, state: LazyListState, onStats: () -> Unit, onExpand: (Long) -> Unit) {
     val context = LocalContext.current
     // Live samples while the screen is open (the service samples too; duplicates are dropped by a 3 s gap).
-    LaunchedEffect(Unit) {
-        while (true) {
-            ChargeRecorder.sample(context)
-            delay(5_000)
+    // Only while resumed: a plain effect keeps running with the screen off and defeats the 30 s interval.
+    val owner = LocalLifecycleOwner.current
+    LaunchedEffect(owner) {
+        owner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                ChargeRecorder.sample(context)
+                delay(5_000)
+            }
         }
     }
     val log = ChargeStore.state.value.current
@@ -58,7 +75,7 @@ fun ChargingScreen(model: MainViewModel, state: LazyListState, onStats: () -> Un
         if (log == null || log.samples.isEmpty()) {
             item { Block(primary = false) { Text(stringResource(R.string.charging_title)) } }
         } else {
-            charging(model, log, onStats)
+            charging(model, log, onExpand)
         }
         item { StatsRow(onStats) }
     }
@@ -81,14 +98,14 @@ private fun StatsRow(onClick: () -> Unit) {
     }
 }
 
-private fun LazyListScope.charging(model: MainViewModel, log: ChargeLog, onStats: () -> Unit) {
+private fun LazyListScope.charging(model: MainViewModel, log: ChargeLog, onExpand: (Long) -> Unit) {
     val samples = log.samples
     val last = samples.last()
     val limit = model.chargeLimit
     item {
         val context = LocalContext.current
         val capacity = capacityFor(context, model.data?.stats?.capacityMah)
-        val watts = ChargeMath.powerW(last.ma, last.volt)
+        val watts = ChargeMath.smoothedW(samples)
         val reached = last.level >= limit
         val eta = if (reached) null else ChargeMath.eta(log, limit, capacity)
         CardTertiary {
@@ -107,25 +124,22 @@ private fun LazyListScope.charging(model: MainViewModel, log: ChargeLog, onStats
                 },
                 style = MaterialTheme.typography.titleMedium,
             )
+            if (reached) idleText(context, samples)?.let { Text(it) }
             LimitBar(last.level, limit)
-            Text(
-                stringResource(R.string.connected_at, clock(context, log.connectedAt), log.startLevel),
-            )
-            Text(
-                stringResource(
-                    when (log.source) {
-                        "USB" -> R.string.src_usb
-                        "WIRELESS" -> R.string.src_wireless
-                        "DOCK" -> R.string.src_dock
-                        else -> R.string.src_ac
-                    },
-                ),
-            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.connected_at, clock(context, log.connectedAt), log.startLevel))
+                val pause = Glue.breakMs(log.parts)
+                if (log.parts.size > 1) Text(
+                    stringResource(R.string.break_min, (pause / 60_000).toInt()),
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
+            Text(sourceText(Glue.sources(log.parts)))
         }
     }
     item {
         val capacity = capacityFor(LocalContext.current, model.data?.stats?.capacityMah)
-        val speed = ChargeMath.speedPctPerMin(ChargeMath.window(samples), capacity)
+        val speed = ChargeMath.speedPctPerMin(ChargeMath.window(Glue.currentSamples(log)), capacity)
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Tile(R.string.tile_current, stringResource(R.string.val_ma, num(last.ma, 0)), Modifier.weight(1f).fillMaxHeight())
@@ -146,8 +160,7 @@ private fun LazyListScope.charging(model: MainViewModel, log: ChargeLog, onStats
     }
     item {
         val context = LocalContext.current
-        val gainPct = last.level - log.startLevel
-        val gainUah = if (log.startCounterUah > 0 && last.counterUah > 0) last.counterUah - log.startCounterUah else 0L
+        val (gainPct, gainUah) = Glue.gain(log.parts)
         val (avg, peak) = ChargeMath.avgPeakW(samples)
         val estimate = ChargeMath.estimateCapacityMah(gainUah, gainPct)
         Block {
@@ -163,10 +176,8 @@ private fun LazyListScope.charging(model: MainViewModel, log: ChargeLog, onStats
         }
     }
     item {
-        val capacity = capacityFor(LocalContext.current, model.data?.stats?.capacityMah)
-        Block {
-            Title(R.string.chart_title)
-            PowerChart(log, limit, ChargeMath.eta(log, limit, capacity))
+        Block(padding = 14.dp) {
+            CompactChart(log.chartData()) { onExpand(log.connectedAt) }
             Text(
                 stringResource(R.string.chart_caption),
                 style = MaterialTheme.typography.bodySmall,
@@ -201,10 +212,10 @@ private fun LimitBar(level: Int, limit: Int) {
         val bar = h * 0.6f
         val top = (h - bar) / 2
         val radius = androidx.compose.ui.geometry.CornerRadius(bar / 2)
-        drawRoundRect(track, Offset(0f, top), androidx.compose.ui.geometry.Size(size.width, bar), radius)
+        drawRoundRect(track, Offset(0f, top), Size(size.width, bar), radius)
         drawRoundRect(
             fill, Offset(0f, top),
-            androidx.compose.ui.geometry.Size(size.width * level.coerceIn(0, 100) / 100f, bar), radius,
+            Size(size.width * level.coerceIn(0, 100) / 100f, bar), radius,
         )
         val x = size.width * limit.coerceIn(0, 100) / 100f
         drawLine(marker, Offset(x, 0f), Offset(x, h), strokeWidth = 3.dp.toPx(), cap = StrokeCap.Round)
@@ -229,53 +240,69 @@ private fun Tile(label: Int, value: String, modifier: Modifier, hot: Boolean = f
     }
 }
 
-/**
- * Power over time (primary), temperature on a second scale (tertiary), and a dashed
- * continuation at the current power until the forecast reaches the limit.
- */
 @Composable
-private fun PowerChart(log: ChargeLog, limit: Int, etaMin: Double?) {
-    val samples = log.samples
-    val power = MaterialTheme.colorScheme.primary
-    val temp = MaterialTheme.colorScheme.tertiary
-    val grid = MaterialTheme.colorScheme.outlineVariant
-    val forecast = MaterialTheme.colorScheme.outline
-    val startT = samples.first().t
-    val endT = samples.last().t
-    val futureMs = if (etaMin != null && samples.last().level < limit) (etaMin * 60_000).toLong() else 0L
-    val span = (endT - startT + futureMs).coerceAtLeast(60_000L).toFloat()
-    val watts = samples.map { ChargeMath.powerW(it.ma, it.volt).toFloat() }
-    val maxW = (watts.maxOrNull() ?: 1f).coerceAtLeast(1f) * 1.15f
-    val temps = samples.map { it.tempC.toFloat() }
-    val minT = (temps.minOrNull() ?: 20f) - 2f
-    val maxT = (temps.maxOrNull() ?: 40f).coerceAtLeast(minT + 5f) + 2f
-    Canvas(Modifier.fillMaxWidth().height(160.dp)) {
-        val w = size.width
-        val h = size.height
-        fun x(t: Long) = (t - startT) / span * w
-        for (i in 0..3) {
-            val y = h * i / 3f
-            drawLine(grid, Offset(0f, y), Offset(w, y), strokeWidth = 1.dp.toPx())
-        }
-        fun line(points: List<Offset>, color: Color, dashed: Boolean = false) {
-            if (points.size < 2) return
-            val path = androidx.compose.ui.graphics.Path().apply {
-                moveTo(points.first().x, points.first().y)
-                points.drop(1).forEach { lineTo(it.x, it.y) }
-            }
-            drawPath(
-                path, color,
-                style = Stroke(
-                    width = 2.dp.toPx(), cap = StrokeCap.Round,
-                    pathEffect = if (dashed) PathEffect.dashPathEffect(floatArrayOf(10f, 10f)) else null,
-                ),
+fun sourceText(sources: List<String>): String {
+    // A single source keeps its full name; a chain uses the short ones.
+    val chain = sources.size > 1
+    return sources.map {
+        stringResource(
+            when (it) {
+                "USB" -> if (chain) R.string.src_pc else R.string.src_usb
+                "WIRELESS" -> R.string.src_wireless
+                "DOCK" -> R.string.src_dock
+                else -> R.string.src_ac
+            },
+        )
+    }.joinToString(" → ")
+}
+
+/** The list on the Battery tab. */
+fun LazyListScope.chargeHistory(history: List<ChargeRecord>, onOpen: (Long) -> Unit) {
+    item { Title(R.string.charge_history) }
+    if (history.isEmpty()) item { Text(stringResource(R.string.charge_history_empty)) }
+    items(history, key = { it.startAt }) { r ->
+        val context = LocalContext.current
+        val source = sourceText(Glue.sources(r.segments))
+        Block(Modifier.clickable { onOpen(r.startAt) }, padding = 14.dp) {
+            Text(
+                "${dateTime(r.startAt)} · ${r.startLevel}→${r.endLevel}% · ${duration(context, r.connectedMs)} · " +
+                    "${stringResource(R.string.val_w, num(r.avgW, 0))} · $source",
             )
         }
-        line(samples.mapIndexed { i, s -> Offset(x(s.t), h - watts[i] / maxW * h) }, power)
-        line(samples.mapIndexed { i, s -> Offset(x(s.t), h - (temps[i] - minT) / (maxT - minT) * h) }, temp)
-        if (futureMs > 0) {
-            val y = h - watts.last() / maxW * h
-            line(listOf(Offset(x(endT), y), Offset(w, y)), forecast, dashed = true)
+    }
+}
+
+fun dateTime(ms: Long): String {
+    val locale = java.util.Locale.getDefault()
+    val pattern = android.text.format.DateFormat.getBestDateTimePattern(locale, "dMMMHm")
+    return java.text.SimpleDateFormat(pattern, locale).format(java.util.Date(ms))
+}
+
+/** One finished charge: the totals and the same chart. */
+fun LazyListScope.chargeDetail(r: ChargeRecord, onExpand: (Long) -> Unit) {
+    item {
+        val context = LocalContext.current
+        Block {
+            Title(R.string.charge_one)
+            Text("${dateTime(r.startAt)} · ${r.startLevel}→${r.endLevel}% · ${sourceText(Glue.sources(r.segments))}")
+            if (r.segments.size > 1) Text(
+                stringResource(R.string.break_min, (Glue.breakMs(r.segments) / 60_000).toInt()),
+                style = MaterialTheme.typography.labelSmall,
+            )
+            Line(stringResource(R.string.elapsed), duration(context, r.connectedMs))
+            Line(stringResource(R.string.gained), "+${r.gainPercent}% · +${num(r.gainMah, 0)} ${stringResource(R.string.unit_mah)}")
+            Line(stringResource(R.string.avg_w), stringResource(R.string.val_w, num(r.avgW)))
+            Line(stringResource(R.string.peak_w), stringResource(R.string.val_w, num(r.peakW)))
+            Line(stringResource(R.string.max_temp), stringResource(R.string.val_c, num(r.maxTempC)))
+            Line(
+                stringResource(R.string.cap_estimate),
+                r.capacityMah?.let { stringResource(R.string.mah_value, num(it, 0)) } ?: stringResource(R.string.cap_need),
+            )
+        }
+    }
+    item {
+        Block(padding = 14.dp) {
+            CompactChart(r.chartData()) { onExpand(r.startAt) }
         }
     }
 }
