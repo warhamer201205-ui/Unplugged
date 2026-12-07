@@ -155,7 +155,7 @@
     <string name="avg_w">Средняя мощность</string>
     <string name="peak_w">Пиковая мощность</string>
     <string name="cap_estimate">Оценка ёмкости</string>
-    <string name="cap_need">нужно ≥ 10%% прироста</string>
+    <string name="cap_need" formatted="false">нужно ≥ 10% прироста</string>
     <string name="chart_title">Мощность и температура</string>
     <string name="chart_caption">Видна только мощность, дошедшая до батареи. Протокол и мощность зарядного устройства неизвестны.</string>
     <string name="stats_paused">Статистика разряда на паузе</string>

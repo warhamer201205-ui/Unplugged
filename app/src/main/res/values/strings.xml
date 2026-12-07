@@ -155,7 +155,7 @@
     <string name="avg_w">Average power</string>
     <string name="peak_w">Peak power</string>
     <string name="cap_estimate">Capacity estimate</string>
-    <string name="cap_need">needs ≥ 10%% gain</string>
+    <string name="cap_need" formatted="false">needs ≥ 10% gain</string>
     <string name="chart_title">Power and temperature</string>
     <string name="chart_caption">Only the power that reached the battery is visible. The charger\'s protocol and power are unknown.</string>
     <string name="stats_paused">Discharge statistics paused</string>

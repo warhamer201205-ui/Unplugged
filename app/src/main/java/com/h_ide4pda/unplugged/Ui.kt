@@ -6,6 +6,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -133,10 +135,7 @@ fun AppRoot(model: MainViewModel) {
                 actions = {
                     if (selected == null && tab == Tab.SUMMARY) {
                         IconButton(onClick = { showSettings = true }) {
-                            Icon(painterResource(R.drawable.ic_gear), stringResource(R.string.settings_title))
-                        }
-                        IconButton(onClick = { showAccess = true }) {
-                            Icon(painterResource(R.drawable.ic_settings), stringResource(R.string.access_settings))
+                            Icon(Icons.Outlined.Settings, stringResource(R.string.settings_title))
                         }
                     }
                 },
