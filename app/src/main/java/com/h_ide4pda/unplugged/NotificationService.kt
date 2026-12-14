@@ -17,6 +17,9 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.Icon
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.BatteryManager
 import android.os.Handler
 import android.os.HandlerThread
@@ -24,6 +27,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
+import android.util.Log
 import kotlin.concurrent.thread
 import kotlin.math.abs
 
@@ -55,6 +59,31 @@ class NotificationService : Service() {
     private var retryAfter = 0L
 
     @Volatile private var last: Notification? = null
+    private var net = NET_NONE
+
+    private val netCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = onNet(netType(caps))
+        override fun onLost(network: Network) = onNet(NET_NONE)
+    }
+
+    private fun onNet(type: Int) {
+        if (type == net) return
+        net = type
+        if (wasCharging == false) recordEvent(true)
+    }
+
+    /** One event of the discharge timeline. */
+    private fun recordEvent(onBattery: Boolean, screen: Boolean = power.isInteractive) {
+        val b = readBattery(this)
+        TimelineStore.add(this, TimelineEvent(System.currentTimeMillis(), b.level, b.chargeUah, screen, net, onBattery))
+    }
+
+    /** Older events go, but never those of the current session. */
+    private fun keepFrom(): Long {
+        val active = SessionStore.get(this).active
+        val session = active?.let { it.startedAtMs ?: it.snap.atMs } ?: stats?.startClock?.let(::clockMs)
+        return minOf(System.currentTimeMillis() - Timeline.KEEP_MS, session ?: Long.MAX_VALUE)
+    }
 
     private val tick = object : Runnable {
         override fun run() {
@@ -70,6 +99,7 @@ class NotificationService : Service() {
         override fun run() {
             if (wasCharging != true) return
             ChargeRecorder.sample(this@NotificationService)
+            pollSession()
             update()
             handler.postDelayed(this, if (power.isInteractive) CHARGE_SCREEN_ON_MS else CHARGE_SCREEN_OFF_MS)
         }
@@ -134,6 +164,10 @@ class NotificationService : Service() {
                     addAction(Intent.ACTION_BATTERY_CHANGED)
                 }
                 registerReceiver(receiver, filter, null, handler, RECEIVER_NOT_EXPORTED)
+                net = currentNet(this)
+                runCatching {
+                    getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(netCallback, handler)
+                }
                 AppSettings.registerListener(this, prefsListener)
                 if (power.isInteractive) handler.postDelayed(tick, TICK_MS)
                 maybeRead(true)
@@ -147,6 +181,7 @@ class NotificationService : Service() {
 
     override fun onDestroy() {
         runCatching { unregisterReceiver(receiver) }
+        runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(netCallback) }
         AppSettings.unregisterListener(this, prefsListener)
         handler.removeCallbacksAndMessages(null)
         thread.quitSafely()
@@ -165,6 +200,7 @@ class NotificationService : Service() {
             screenSince = null
             handler.removeCallbacks(tick)
         }
+        if (wasCharging == false) recordEvent(true, on)
         restartChargeTicks()
         update()
     }
@@ -183,6 +219,14 @@ class NotificationService : Service() {
         lastLevel = level
         lastStatus = status
         trackCharging(level, plugType, status)
+        when {
+            plugChanged && charging -> recordEvent(false)
+            plugChanged && !charging -> {
+                TimelineStore.prune(this, keepFrom())
+                recordEvent(true)
+            }
+            !charging && (firstEvent || levelChanged) -> recordEvent(true)
+        }
         if (plugChanged || firstEvent) restartChargeTicks()
         if (!charging) {
             handler.removeCallbacks(chargeTick)
@@ -288,8 +332,9 @@ class NotificationService : Service() {
         val last = log?.samples?.lastOrNull()
         val watts = log?.let { ChargeMath.smoothedW(it.samples) } ?: 0.0
         val gain = log?.let { Glue.gain(it.parts).second }?.takeIf { it != 0L }?.let { it / 1000.0 }
-        val reached = battery.level >= limit
-        val title = if (reached) getString(R.string.notif_charged_to, limit) else {
+        val ended = log?.let { endText(this, it) }
+        val reached = ended != null || battery.level >= limit
+        val title = if (reached) ended ?: getString(R.string.notif_charged_to, limit) else {
             val eta = log?.let { ChargeMath.eta(it, limit, capacityFor(this, stats?.capacityMah)) }
             val power = if (watts > 0) getString(R.string.notif_charging_w, num(watts)) else getString(R.string.notif_charging_plain)
             if (eta != null) getString(R.string.notif_charging_eta, power, battery.level, limit, eta.toInt().coerceAtLeast(1))
@@ -305,50 +350,72 @@ class NotificationService : Service() {
             style == StatusIcon.CURRENT -> textIcon(current(battery))
             else -> static
         }
-        return build(title, text, icon, battery.level.coerceAtMost(limit) to limit)
+        return build(title, text, icon, (if (reached) limit else battery.level.coerceAtMost(limit)) to limit)
     }
 
     /**
-     * Charge tracking. The limit counts as reached once per connection; then the counters (which
-     * stand still on the cable) are stored as a snapshot and either applied or put to the user.
+     * Charge tracking: the steps are decided by [SessionFlow]; this only reads the battery, reads
+     * the statistics when asked and saves the result. A snapshot that fails is retried.
      */
     private fun trackCharging(level: Int, plugType: Int, status: Int) {
-        val plugged = plugType != 0
-        var state = SessionStore.get(this)
-        if (plugged && !state.charge.connected) {
-            state = SessionStore.edit(this) { it.connect(level, sourceOf(plugType)) }
-            // A continued charge keeps its unanswered question.
-            if (state.pending == null) manager.cancel(QUESTION_ID)
-        } else if (!plugged && state.charge.connected) {
-            state = SessionStore.edit(this) { it.disconnect(System.currentTimeMillis(), level) }
+        if (plugType != 0 && !SessionStore.get(this).charge.connected) refreshSystemLimit(this)
+        val canRead = !snapshotting && hasAccess(this) && SystemClock.elapsedRealtime() >= retryAfter
+        val limit = AppSettings.limit(this)
+        var step: Step? = null
+        SessionStore.edit(this) { s ->
+            SessionFlow.onBattery(s, BatteryNow(level, plugType, status), limit, System.currentTimeMillis(), canRead)
+                .also { step = it }.state
         }
-        if (!plugged || state.charge.limitReached || snapshotting) return
-        if (!limitReached(plugged, status, level, AppSettings.chargeLimit(this))) return
-        if (!hasAccess(this) || SystemClock.elapsedRealtime() < retryAfter) return
-        val gain = state.charge.gain(level)
-        SessionStore.edit(this) { it.copy(charge = it.charge.copy(limitReached = true)) }
-        // Plugged in at the limit already: nothing was charged, so there is no new session.
-        if (gain <= 0) return
+        val done = step ?: return
+        done.logs.forEach { Log.i(TAG, it) }
+        if (done.cancelQuestion) manager.cancel(QUESTION_ID)
+        done.request?.let(::snapshot)
+    }
+
+    /** The same from the sticky battery state: for retries and the charge tick. */
+    private fun pollSession() {
+        val intent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return
+        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100 /
+            intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+        trackCharging(level, intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0), intent.getIntExtra(BatteryManager.EXTRA_STATUS, 0))
+    }
+
+    private fun snapshot(req: SnapshotRequest) {
         snapshotting = true
-        val source = state.charge.source
+        Log.i(TAG, "snapshot: reading batterystats (${if (req.atUnplug) "after unplug" else "cable in"}, ${req.level}%)")
         thread(name = "unplugged-snapshot") {
             val result = runCatching { readStats().stats }
             handler.post {
                 snapshotting = false
-                result.onSuccess { onLimit(it, level, source, gain) }.onFailure {
-                    // Try again on a later battery event, but not at once.
-                    retryAfter = SystemClock.elapsedRealtime() + RETRY_MS
-                    SessionStore.edit(this) { s -> s.copy(charge = s.charge.copy(limitReached = false)) }
-                }
+                result.onSuccess { saveSnapshot(req, it) }.onFailure { retrySnapshot("read failed: ${it.message?.take(120)}") }
             }
         }
     }
 
-    private fun onLimit(stats: Stats, level: Int, source: ChargeSource, gain: Int) {
-        val snap = SessionSnap(stats, System.currentTimeMillis(), level, source, gain)
-        SessionStore.edit(this) { it.copy(pending = snap) }
-        if (decide(source, gain) == Decision.AUTO) SessionStore.edit(this) { it.applyPending() }
-        else postQuestion(level, source, gain)
+    private fun retrySnapshot(why: String) {
+        retryAfter = SystemClock.elapsedRealtime() + RETRY_MS
+        Log.w(TAG, "snapshot $why; the charge stays unhandled, retry in ${RETRY_MS / 1000} s")
+        handler.postDelayed({ pollSession() }, RETRY_MS)
+    }
+
+    private fun saveSnapshot(req: SnapshotRequest, stats: Stats) {
+        var step: Step? = null
+        var changed = false
+        val after = SessionStore.edit(this) { s ->
+            SessionFlow.onSnapshot(s, req, stats, System.currentTimeMillis()).also {
+                step = it
+                changed = it.state != s
+            }.state
+        }
+        val done = step ?: return
+        // The step only counts when the file really holds it.
+        if (changed && (after.pending != done.state.pending || after.active != done.state.active)) {
+            retrySnapshot("was not saved (session.json write failed)")
+            return
+        }
+        done.logs.forEach { Log.i(TAG, it) }
+        if (!changed) return
+        done.ask?.let { postQuestion(it.level, it.source, it.gain) }
     }
 
     private fun postQuestion(level: Int, source: ChargeSource, gain: Int) {
@@ -421,7 +488,8 @@ class NotificationService : Service() {
         private const val CHANNEL = "status"
         private const val TICK_MS = 60_000L
         private const val STALE_MS = 20 * 60_000L
-        private const val RETRY_MS = 5 * 60_000L
+        private const val RETRY_MS = 30_000L
+        private const val TAG = "Unplugged"
         private const val CHARGE_SCREEN_ON_MS = 5_000L
         private const val CHARGE_SCREEN_OFF_MS = 30_000L
         private const val SESSION_CHANNEL = "session"

@@ -106,7 +106,8 @@ private fun LazyListScope.charging(model: MainViewModel, log: ChargeLog, onExpan
         val context = LocalContext.current
         val capacity = capacityFor(context, model.data?.stats?.capacityMah)
         val watts = ChargeMath.smoothedW(samples)
-        val reached = last.level >= limit
+        val ended = endText(context, log)
+        val reached = ended != null || last.level >= limit
         val eta = if (reached) null else ChargeMath.eta(log, limit, capacity)
         CardTertiary {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -118,7 +119,7 @@ private fun LazyListScope.charging(model: MainViewModel, log: ChargeLog, onExpan
             }
             Text(
                 when {
-                    reached -> stringResource(R.string.charged_to, limit)
+                    reached -> ended ?: stringResource(R.string.charged_to, limit)
                     eta != null -> stringResource(R.string.charge_eta, eta.toInt().coerceAtLeast(1), limit)
                     else -> stringResource(R.string.charge_eta_unknown, limit)
                 },
@@ -126,14 +127,13 @@ private fun LazyListScope.charging(model: MainViewModel, log: ChargeLog, onExpan
             )
             if (reached) idleText(context, samples)?.let { Text(it) }
             LimitBar(last.level, limit)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.connected_at, clock(context, log.connectedAt), log.startLevel))
-                val pause = Glue.breakMs(log.parts)
-                if (log.parts.size > 1) Text(
-                    stringResource(R.string.break_min, (pause / 60_000).toInt()),
-                    style = MaterialTheme.typography.labelSmall,
-                )
-            }
+            Text(stringResource(R.string.connected_at, clock(context, log.connectedAt), log.startLevel))
+            Glue.shownBreakMin(log.parts)?.let { Text(
+                stringResource(R.string.break_min, it),
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                softWrap = false,
+            ) }
             Text(sourceText(Glue.sources(log.parts)))
         }
     }
@@ -142,7 +142,7 @@ private fun LazyListScope.charging(model: MainViewModel, log: ChargeLog, onExpan
         val speed = ChargeMath.speedPctPerMin(ChargeMath.window(Glue.currentSamples(log)), capacity)
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Tile(R.string.tile_current, stringResource(R.string.val_ma, num(last.ma, 0)), Modifier.weight(1f).fillMaxHeight())
+                Tile(R.string.tile_current, stringResource(R.string.val_ma, num(if (log.limitAt != null) last.netMa else last.ma, 0)), Modifier.weight(1f).fillMaxHeight())
                 Tile(R.string.tile_voltage, stringResource(R.string.val_v, num(last.volt, 2)), Modifier.weight(1f).fillMaxHeight())
             }
             Row(Modifier.height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -268,8 +268,25 @@ fun LazyListScope.chargeHistory(history: List<ChargeRecord>, onOpen: (Long) -> U
                 "${dateTime(r.startAt)} · ${r.startLevel}→${r.endLevel}% · ${duration(context, r.connectedMs)} · " +
                     "${stringResource(R.string.val_w, num(r.avgW, 0))} · $source",
             )
+            EndLine(r)
         }
     }
+}
+
+/** "100% at 00:16 · finished 00:41 · top-up 25 min"; nothing when the limit was not reached. */
+@Composable
+private fun EndLine(r: ChargeRecord) {
+    val context = LocalContext.current
+    val at = r.limitAt ?: return
+    val topping = ChargeEnd.toppingMin(at, r.fullAt)
+    Text(
+        listOfNotNull(
+            stringResource(R.string.reached_at, r.reachedLevel ?: r.endLevel, clock(context, at)),
+            r.fullAt?.let { stringResource(R.string.finished_at, clock(context, it)) },
+            if (topping > 0) stringResource(R.string.topping_min, topping) else null,
+        ).joinToString(" · "),
+        style = MaterialTheme.typography.bodySmall,
+    )
 }
 
 fun dateTime(ms: Long): String {
@@ -285,10 +302,11 @@ fun LazyListScope.chargeDetail(r: ChargeRecord, onExpand: (Long) -> Unit) {
         Block {
             Title(R.string.charge_one)
             Text("${dateTime(r.startAt)} · ${r.startLevel}→${r.endLevel}% · ${sourceText(Glue.sources(r.segments))}")
-            if (r.segments.size > 1) Text(
-                stringResource(R.string.break_min, (Glue.breakMs(r.segments) / 60_000).toInt()),
+            Glue.shownBreakMin(r.segments)?.let { Text(
+                stringResource(R.string.break_min, it),
                 style = MaterialTheme.typography.labelSmall,
-            )
+            ) }
+            EndLine(r)
             Line(stringResource(R.string.elapsed), duration(context, r.connectedMs))
             Line(stringResource(R.string.gained), "+${r.gainPercent}% · +${num(r.gainMah, 0)} ${stringResource(R.string.unit_mah)}")
             Line(stringResource(R.string.avg_w), stringResource(R.string.val_w, num(r.avgW)))

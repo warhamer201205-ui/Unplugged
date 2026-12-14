@@ -70,6 +70,7 @@ fun AppRoot(model: MainViewModel) {
     val openCharge = ChargeHistoryStore.state.value.firstOrNull { it.startAt == charge }
     var showAccess by rememberSaveable { mutableStateOf(!model.access) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    var showDrain by rememberSaveable { mutableStateOf(false) }
     var part by rememberSaveable { mutableStateOf(Part.TOTAL) }
     var showStats by rememberSaveable { mutableStateOf(false) }
     val charging = model.battery.charging
@@ -126,6 +127,12 @@ fun AppRoot(model: MainViewModel) {
             showSettings = false
             showAccess = true
         })
+        return
+    }
+
+    if (showDrain) {
+        BackHandler { showDrain = false }
+        DrainScreen(model) { showDrain = false }
         return
     }
 
@@ -200,6 +207,8 @@ fun AppRoot(model: MainViewModel) {
         ) {
             val data = model.data
             when {
+                selected != null && data != null && selected.usage.uid == SYSTEM_UID ->
+                    Page { systemDetail(data.stats, selected.usage) }
                 selected != null && data != null -> Page { detail(model, data.stats, selected) }
                 inCharge -> Page(chargeList) { chargeDetail(openCharge!!) { expanded = it } }
                 tab == Tab.BATTERY -> Page(batteryList) {
@@ -211,7 +220,7 @@ fun AppRoot(model: MainViewModel) {
                 data == null -> Page { errorCard(model) }
                 tab == Tab.SUMMARY -> Page(summaryList) {
                     errorCard(model)
-                    summary(model, data, onAll = { tab = Tab.APPS }, onApp = { detail = it })
+                    summary(model, data, onAll = { tab = Tab.APPS }, onApp = { detail = it }, onDrain = { showDrain = true })
                 }
                 else -> Page(appsList) {
                     errorCard(model)
@@ -363,7 +372,9 @@ private fun LazyListScope.errorCard(model: MainViewModel) {
     }
 }
 
-private fun LazyListScope.summary(model: MainViewModel, data: Data, onAll: () -> Unit, onApp: (Int) -> Unit) {
+private fun LazyListScope.summary(
+    model: MainViewModel, data: Data, onAll: () -> Unit, onApp: (Int) -> Unit, onDrain: () -> Unit,
+) {
     val stats = data.stats
     val level = model.battery.level
     item {
@@ -428,6 +439,12 @@ private fun LazyListScope.summary(model: MainViewModel, data: Data, onAll: () ->
                     Forecast(Calc.overallHours(level, stats), R.string.forecast_all, R.string.forecast_all_sub)
                 }
             }
+        }
+    }
+    item {
+        Block(Modifier.clip(RoundedCornerShape(20.dp)).clickable(onClick = onDrain)) {
+            Title(R.string.drain_title)
+            Text(stringResource(R.string.drain_entry_sub), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 
@@ -685,6 +702,71 @@ private fun LazyListScope.detail(model: MainViewModel, stats: Stats, row: AppRow
     }
 }
 
+/** "1000 · android.uid.system"; the number alone when the system has no name for it. */
+private fun uidName(context: Context, uid: Int): String =
+    context.packageManager.getNameForUid(uid)?.substringBefore(':')?.let { "$uid · $it" } ?: uid.toString()
+
+/** "System processes": the merged UIDs, the drain by kind and the processes by CPU time. */
+private fun LazyListScope.systemDetail(stats: Stats, app: AppUsage) {
+    item {
+        val context = LocalContext.current
+        Block(primary = true) {
+            Text(stringResource(R.string.mah_value, small(app.totalMah)), style = MaterialTheme.typography.displaySmall)
+            Title(R.string.sys_uids_title)
+            Text(stringResource(R.string.sys_uids_hint), style = MaterialTheme.typography.bodySmall)
+            val (shown, rest) = stats.systemUids.entries.sortedByDescending { it.value }.partition { it.value >= 0.1 }
+            shown.forEach { (uid, mah) -> Line(uidName(context, uid), stringResource(R.string.mah_value, small(mah))) }
+            if (rest.isNotEmpty()) Line(
+                stringResource(R.string.sys_uids_rest, rest.size),
+                stringResource(R.string.mah_value, small(rest.sumOf { it.value })),
+            )
+        }
+    }
+    val kinds = app.components.entries.filter { it.value > 0 }.sortedByDescending { it.value }
+    if (kinds.isNotEmpty()) item {
+        Block {
+            Title(R.string.sys_components)
+            val total = kinds.sumOf { it.value }
+            val max = kinds.first().value
+            kinds.forEach { (key, value) ->
+                Line(
+                    COMPONENT_NAMES[key]?.let { stringResource(it) } ?: key,
+                    stringResource(R.string.sys_comp_value, small(value), num(value / total * 100, 0)),
+                )
+                if (!app.noSplit) Text(
+                    stringResource(R.string.sys_on_off, small(app.componentsOn[key] ?: 0.0), small(app.componentsOff[key] ?: 0.0)),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Bar(value / max)
+            }
+        }
+    }
+    item {
+        val context = LocalContext.current
+        Block {
+            Title(R.string.sys_procs)
+            val rows = SystemProcs.top(stats)
+            if (rows.isEmpty()) Text(stringResource(R.string.sys_procs_none))
+            rows.forEach { r ->
+                Column {
+                    Text(r.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        listOfNotNull(
+                            duration(context, r.cpuMs).takeIf { r.cpuMs >= 60_000 } ?: stringResource(R.string.sys_seconds, (r.cpuMs / 1000).toInt()),
+                            r.mah?.let { stringResource(R.string.sys_proc_mah, small(it)) },
+                            "UID ${r.uid}",
+                        ).joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            if (rows.isNotEmpty()) Text(stringResource(R.string.sys_procs_note), style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
 /** Values of BatteryManager.BATTERY_HEALTH_*. */
 private fun healthName(health: Int) = when (health) {
     2 -> R.string.h_good
@@ -823,14 +905,37 @@ private fun SettingsScreen(model: MainViewModel, onBack: () -> Unit, onAccess: (
                 item {
                     Block {
                         Title(R.string.settings_limit)
-                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                            CHARGE_LIMITS.forEachIndexed { i, value ->
-                                SegmentedButton(
-                                    selected = model.chargeLimit == value,
-                                    onClick = { model.setLimit(value) },
-                                    shape = SegmentedButtonDefaults.itemShape(i, CHARGE_LIMITS.size),
-                                    icon = {},
-                                ) { Text("$value%", maxLines = 1) }
+                        val limit = model.limit
+                        Text(
+                            stringResource(
+                                when (limit.source) {
+                                    LimitSource.SYSTEM -> R.string.limit_system
+                                    LimitSource.LEARNED -> R.string.limit_learned
+                                    LimitSource.MANUAL -> R.string.limit_manual
+                                    LimitSource.DEFAULT -> R.string.limit_default
+                                },
+                                limit.percent,
+                            ),
+                        )
+                        // The system's limit cannot be overridden, so there is nothing to choose then.
+                        if (limit.source != LimitSource.SYSTEM) {
+                            val manual = limit.source == LimitSource.MANUAL
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(stringResource(R.string.limit_set_manual), Modifier.weight(1f))
+                                Switch(
+                                    checked = manual,
+                                    onCheckedChange = { model.setManualLimit(if (it) limit.percent else null) },
+                                )
+                            }
+                            if (manual) SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                                CHARGE_LIMITS.forEachIndexed { i, value ->
+                                    SegmentedButton(
+                                        selected = limit.percent == value,
+                                        onClick = { model.setManualLimit(value) },
+                                        shape = SegmentedButtonDefaults.itemShape(i, CHARGE_LIMITS.size),
+                                        icon = {},
+                                    ) { Text("$value%", maxLines = 1) }
+                                }
                             }
                         }
                     }

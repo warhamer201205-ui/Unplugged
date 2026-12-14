@@ -25,10 +25,28 @@ object AppSettings {
     fun setNotifyEnabled(context: Context, value: Boolean) =
         prefs(context).edit().putBoolean("notify", value).apply()
 
-    /** Charge limit of the phone (vivo: 80). */
-    fun chargeLimit(context: Context) = prefs(context).getInt("charge_limit", 80)
+    private fun optional(context: Context, key: String) = prefs(context).getInt(key, 0).takeIf { it > 0 }
 
-    fun setChargeLimit(context: Context, value: Int) = prefs(context).edit().putInt("charge_limit", value).apply()
+    private fun setOptional(context: Context, key: String, value: Int?) {
+        if (optional(context, key) == value) return
+        prefs(context).edit().apply { if (value == null) remove(key) else putInt(key, value) }.apply()
+    }
+
+    // "charge_limit" of 0.1.9 and earlier (default 80) is deliberately not read.
+    fun manualLimit(context: Context) = optional(context, "limit_manual")
+
+    fun setManualLimit(context: Context, value: Int?) = setOptional(context, "limit_manual", value)
+
+    fun learnedLimit(context: Context) = optional(context, "limit_learned")
+
+    fun setLearnedLimit(context: Context, value: Int?) = setOptional(context, "limit_learned", value)
+
+    fun setSystemLimit(context: Context, value: Int?) = setOptional(context, "limit_system", value)
+
+    fun limit(context: Context) =
+        resolveLimit(optional(context, "limit_system"), manualLimit(context), learnedLimit(context))
+
+    fun chargeLimit(context: Context) = limit(context).percent
 
     /** Changing any preference wakes the service, so this tells it the stored session changed. */
     fun bumpSession(context: Context) = prefs(context).edit().putLong("session_rev", System.nanoTime()).apply()

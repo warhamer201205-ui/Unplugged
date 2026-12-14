@@ -24,7 +24,13 @@ data class AppUsage(
     val wakeups: Long? = null,
     /** dumpsys gave no screen on/off lines for this app; only the screen component counts as "on". */
     val noSplit: Boolean = false,
+    /** Components from the "(on battery, screen on)" and "screen off/doze" lines. */
+    val componentsOn: Map<String, Double> = emptyMap(),
+    val componentsOff: Map<String, Double> = emptyMap(),
 )
+
+/** CPU time (user + kernel) of one process of a UID below 10000, from its "Proc" lines. */
+data class Proc(val uid: Int, val name: String, val cpuMs: Long)
 
 data class Stats(
     val startClock: String,
@@ -44,6 +50,10 @@ data class Stats(
     val globalRest: Map<String, Double> = emptyMap(),
     /** Set for own sessions only; the system statistics do not know it. */
     val startLevel: Int? = null,
+    val procs: List<Proc> = emptyList(),
+    /** The UIDs merged into "System processes": total and CPU drain of each, mAh. */
+    val systemUids: Map<Int, Double> = emptyMap(),
+    val systemCpu: Map<Int, Double> = emptyMap(),
 )
 
 object Parser {
@@ -59,6 +69,12 @@ object Parser {
     private val CAPACITY = Regex("""Capacity: (\d+(?:\.\d+)?), Computed drain: (\d+(?:\.\d+)?)""")
     private val GLOBAL_LINE = Regex("""^([A-Za-z_]+): (\d+(?:\.\d+)?(?:[Ee]-?\d+)?) apps: (\d+(?:\.\d+)?(?:[Ee]-?\d+)?)""")
     private val PERCENT = Regex("""\((\d+(?:[.,]\d+)?)%\)""")
+    private val PROC = Regex("""^Proc (.+):$""")
+    private val PROC_CPU = Regex("""^CPU: (.+?) usr \+ (.+?) krn""")
+
+    /** "CPU: 22m 28s 710ms usr + 1h 16m 25s 630ms krn ; 0ms fg" → usr + krn in ms. */
+    fun procCpuMs(line: String): Long? =
+        PROC_CPU.find(line.trim())?.let { duration(it.groupValues[1]) + duration(it.groupValues[2]) }
 
     fun duration(text: String): Long = DURATION.findAll(text).sumOf {
         val n = it.groupValues[1].toLong()
@@ -86,6 +102,10 @@ object Parser {
         return if (n < 10_000) SYSTEM_UID else n
     }
 
+    private fun rawUid(token: String): Int? = APP_UID.matchEntire(token)?.let {
+        it.groupValues[1].toInt() * 100_000 + 10_000 + it.groupValues[2].toInt()
+    } ?: token.toIntOrNull()
+
     fun parse(text: String): Stats {
         val common = HashMap<String, String>()
         val keys = listOf(
@@ -102,6 +122,19 @@ object Parser {
         var inGlobal = false
         val globalRest = LinkedHashMap<String, Double>()
         val split = HashSet<Int>()
+        var powerRaw: Int? = null
+        var netRaw: Int? = null
+        var procName: String? = null
+        val procs = LinkedHashMap<Pair<Int, String>, Long>()
+        val systemUids = LinkedHashMap<Int, Double>()
+        val systemCpu = LinkedHashMap<Int, Double>()
+        fun noteCpu(t: String) {
+            val raw = powerRaw ?: return
+            if (powerUid != SYSTEM_UID || t.startsWith("(")) return
+            COMPONENT.findAll(t).firstOrNull { it.groupValues[1] == "cpu" }?.let {
+                systemCpu[raw] = (systemCpu[raw] ?: 0.0) + (it.groupValues[2].toDoubleOrNull() ?: 0.0)
+            }
+        }
         for (line in text.lineSequence()) {
             val t = line.trim()
             keys.firstOrNull { t.startsWith(it) }?.let { common.putIfAbsent(it, t.substring(it.length).trim()) }
@@ -129,9 +162,11 @@ object Parser {
             if (uidLine != null) {
                 netUid = null
                 powerUid = uidOf(uidLine.groupValues[1])
+                powerRaw = rawUid(uidLine.groupValues[1])
                 val uid = powerUid ?: continue
                 val total = uidLine.groupValues[2].toDoubleOrNull() ?: continue
                 val rest = uidLine.groupValues[3]
+                powerRaw?.takeIf { uid == SYSTEM_UID }?.let { systemUids[it] = (systemUids[it] ?: 0.0) + total }
                 val times = STATE.findAll(rest).associate {
                     it.groupValues[1] to it.groups[2]?.value?.let(::duration)
                 }
@@ -144,7 +179,10 @@ object Parser {
                     cachedMs = add(old.cachedMs, times["cached"]),
                 )
                 // Components may share the UID line.
-                COMPONENT.find(rest)?.let { addComponents(apps, uid, rest.substring(it.range.first)) }
+                COMPONENT.find(rest)?.let {
+                    addComponents(apps, uid, rest.substring(it.range.first))
+                    noteCpu(rest.substring(it.range.first))
+                }
                 continue
             }
             val current = powerUid
@@ -152,6 +190,7 @@ object Parser {
                 if (t.startsWith("(on battery, screen")) split += current
                 if (t.startsWith("(") || COMPONENT.find(t)?.range?.first == 0) {
                     addComponents(apps, current, t)
+                    noteCpu(t)
                     continue
                 }
                 powerUid = null
@@ -160,12 +199,29 @@ object Parser {
             val header = NET_HEADER.find(line)
             if (header != null) {
                 netUid = uidOf(header.groupValues[1])
+                netRaw = rawUid(header.groupValues[1])
+                procName = null
                 continue
             }
             val net = netUid ?: continue
             if (t.isNotEmpty() && !line.startsWith("   ")) {
                 netUid = null
                 continue
+            }
+            if (net == SYSTEM_UID) {
+                val proc = PROC.matchEntire(t)
+                if (proc != null) {
+                    procName = proc.groupValues[1]
+                    continue
+                }
+                val ms = procCpuMs(t)
+                val name = procName
+                val raw = netRaw
+                if (ms != null && name != null && raw != null) {
+                    procs[raw to name] = (procs[raw to name] ?: 0L) + ms
+                    procName = null
+                    continue
+                }
             }
             parseNetwork(apps, net, t)
         }
@@ -195,6 +251,9 @@ object Parser {
                 else it.copy(onMah = it.components["screen"] ?: 0.0, noSplit = true)
             },
             globalRest = globalRest,
+            procs = procs.map { (k, v) -> Proc(k.first, k.second, v) },
+            systemUids = systemUids,
+            systemCpu = systemCpu,
         )
     }
 
@@ -210,14 +269,20 @@ object Parser {
             .map { it.groupValues[1] to (it.groupValues[2].toDoubleOrNull() ?: 0.0) }
             .toList()
         apps[uid] = when {
-            screenOn -> app.copy(onMah = app.onMah + values.sumOf { it.second })
-            screenOff -> app.copy(offMah = app.offMah + values.sumOf { it.second })
+            screenOn -> app.copy(onMah = app.onMah + values.sumOf { it.second }, componentsOn = merge(app.componentsOn, values))
+            screenOff -> app.copy(offMah = app.offMah + values.sumOf { it.second }, componentsOff = merge(app.componentsOff, values))
             else -> {
                 val merged = LinkedHashMap(app.components)
                 values.forEach { (k, v) -> merged[k] = (merged[k] ?: 0.0) + v }
                 app.copy(components = merged)
             }
         }
+    }
+
+    private fun merge(a: Map<String, Double>, values: List<Pair<String, Double>>): Map<String, Double> {
+        val merged = LinkedHashMap(a)
+        values.forEach { (k, v) -> merged[k] = (merged[k] ?: 0.0) + v }
+        return merged
     }
 
     private fun bytes(value: String, unit: String): Long {

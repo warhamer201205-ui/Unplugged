@@ -14,6 +14,8 @@ import java.io.File
 
 const val GLUE_MS = 10 * 60_000L
 const val GLUE_DROP_PERCENT = 2
+/** A shorter connection does not name the source of the charge. */
+const val SOURCE_MIN_MS = 30_000L
 
 /** A connection continues the previous charge: at most 10 min later and at most 2% lower. */
 fun canResume(unpluggedAt: Long, unpluggedLevel: Int, now: Long, level: Int) =
@@ -54,6 +56,9 @@ data class ChargeRecord(
     val capacityMah: Double?,
     val segments: List<Segment>,
     val points: List<ChartPoint>,
+    val limitAt: Long? = null,
+    val reachedLevel: Int? = null,
+    val fullAt: Long? = null,
 ) {
     val connectedMs get() = segments.sumOf { it.endAt - it.startAt }
 }
@@ -67,9 +72,19 @@ object Glue {
 
     fun breakMs(segments: List<Segment>): Long = segments.zipWithNext { a, b -> b.startAt - a.endAt }.sum()
 
-    /** Sources in order, without repeats in a row. */
-    fun sources(segments: List<Segment>): List<String> =
-        segments.map { it.source }.fold(emptyList()) { acc, s -> if (acc.lastOrNull() == s) acc else acc + s }
+    /**
+     * Sources in order, without repeats in a row. Connections under 30 s (a cable that first reads
+     * as mains, say) are left out; if all are that short, the longest one names the source.
+     */
+    fun sources(segments: List<Segment>): List<String> {
+        val long = segments.filter { it.endAt - it.startAt >= SOURCE_MIN_MS }
+            .ifEmpty { listOfNotNull(segments.maxByOrNull { it.endAt - it.startAt }) }
+        return long.map { it.source }.fold(emptyList()) { acc, s -> if (acc.lastOrNull() == s) acc else acc + s }
+    }
+
+    /** Whole minutes of break to show; null when there was no break of at least a minute. */
+    fun shownBreakMin(segments: List<Segment>): Int? =
+        if (segments.size < 2) null else (breakMs(segments) / 60_000).toInt().takeIf { it >= 1 }
 
     fun breakBetween(segments: List<Segment>, before: Long, after: Long) =
         segments.drop(1).any { it.startAt > before && it.startAt <= after }
@@ -162,17 +177,18 @@ object Glue {
         }
     }
 
-    /** Null for a plug that charged nothing and lasted under a minute. */
+    /** Null for a charge (glued as a whole) that gained less than 1%. */
     fun record(log: ChargeLog): ChargeRecord? {
         if (log.samples.size < 2) return null
         val parts = log.parts
         val (percent, uah) = gain(parts)
-        if (percent <= 0 && parts.sumOf { it.endAt - it.startAt } < 60_000) return null
+        if (percent < 1) return null
         val (avg, peak) = ChargeMath.avgPeakW(log.samples)
         return ChargeRecord(
             log.connectedAt, parts.last().endAt, parts.first().startLevel, parts.last().endLevel,
             percent, uah / 1000.0, avg, peak, log.samples.maxOf { it.tempC },
             ChargeMath.estimateCapacityMah(uah, percent), parts, points(log),
+            log.limitAt, log.reachedLevel, log.fullAt,
         )
     }
 
@@ -206,6 +222,9 @@ object HistoryJson {
             put("peakW", r.peakW)
             put("maxTemp", r.maxTempC)
             putOpt("capacity", r.capacityMah)
+            putOpt("limitAt", r.limitAt)
+            putOpt("reachedLevel", r.reachedLevel)
+            putOpt("fullAt", r.fullAt)
             put("segments", JSONArray(r.segments.map(::segment)))
             put("points", JSONArray(r.points.map {
                 JSONArray(listOf(it.t, round(it.watts), round(it.tempC), it.level, round(it.screen), if (it.breakBefore) 1 else 0))
@@ -225,6 +244,9 @@ object HistoryJson {
                 val p = points.getJSONArray(it)
                 ChartPoint(p.getLong(0), p.getDouble(1), p.getDouble(2), p.getInt(3), p.getDouble(4), p.getInt(5) == 1)
             },
+            if (o.has("limitAt")) o.getLong("limitAt") else null,
+            if (o.has("reachedLevel")) o.getInt("reachedLevel") else null,
+            if (o.has("fullAt")) o.getLong("fullAt") else null,
         )
     }
 }

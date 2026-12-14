@@ -40,6 +40,26 @@ class GlueTest {
         assertTrue(record.points.any { it.breakBefore })
     }
 
+    @Test fun noGainIsNotRecorded() {
+        assertNull(Glue.record(ChargeData().add(0, 79).add(min, 79, "USB").current!!))
+        assertNull(Glue.record(ChargeData().add(0, 79).add(30 * min, 79).current!!))
+        assertEquals(1, Glue.record(ChargeData().add(0, 79).add(min, 80).current!!)!!.gainPercent)
+    }
+
+    @Test fun shortConnectionDoesNotNameTheSource() {
+        val log = ChargeData().add(0, 79).add(10_000, 79).add(15_000, 79, "USB").add(75_000, 80, "USB").current!!
+        assertEquals(2, log.parts.size)
+        assertEquals(listOf("USB"), Glue.sources(log.parts))
+        assertEquals(listOf("AC"), Glue.sources(listOf(Segment(0, 5_000, 79, 79, 0, 0, "AC"), Segment(6_000, 7_000, 79, 79, 0, 0, "USB"))))
+    }
+
+    @Test fun breakUnderAMinuteIsNotShown() {
+        val a = Segment(0, min, 20, 22, 0, 0, "AC")
+        assertNull(Glue.shownBreakMin(listOf(a, Segment(min + 40_000, 5 * min, 22, 25, 0, 0, "AC"))))
+        assertEquals(3, Glue.shownBreakMin(listOf(a, Segment(4 * min, 5 * min, 22, 25, 0, 0, "AC"))))
+        assertNull(Glue.shownBreakMin(listOf(a)))
+    }
+
     @Test fun sessionGainCoversTheGluedCharge() {
         val state = SessionState().connect(20, ChargeSource.GRID, 0)
             .disconnect(2 * min, 25).connect(25, ChargeSource.GRID, 5 * min)

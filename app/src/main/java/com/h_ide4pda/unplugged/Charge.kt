@@ -46,6 +46,10 @@ data class ChargeLog(
     val segments: List<Segment> = emptyList(),
     /** Set while the charge waits for a possible continuation. */
     val endedAt: Long? = null,
+    /** Level shown with [limitAt]. */
+    val reachedLevel: Int? = null,
+    /** When the current fell after the limit. */
+    val fullAt: Long? = null,
 ) {
     /** The segments; a log written by 0.1.7 has none and counts as one connection. */
     val parts: List<Segment>
@@ -290,6 +294,8 @@ object ChargeJson {
         put("samples", JSONArray(c.samples.map(::sampleJson)))
         if (c.segments.isNotEmpty()) put("segments", JSONArray(c.segments.map(HistoryJson::segment)))
         putOpt("endedAt", c.endedAt)
+        putOpt("reachedLevel", c.reachedLevel)
+        putOpt("fullAt", c.fullAt)
     }
 
     private fun logFrom(c: JSONObject): ChargeLog {
@@ -302,6 +308,8 @@ object ChargeJson {
             c.optLong("systemEta", -1),
             HistoryJson.segments(c.optJSONArray("segments")),
             if (c.has("endedAt")) c.getLong("endedAt") else null,
+            if (c.has("reachedLevel")) c.getInt("reachedLevel") else null,
+            if (c.has("fullAt")) c.getLong("fullAt") else null,
         )
     }
 
@@ -439,15 +447,29 @@ object ChargeRecorder {
         val voltRaw = intent.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0)
         val volt = if (voltRaw > 100) voltRaw / 1000.0 else voltRaw.toDouble()
         val temp = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0
+        if (data.current == null) refreshSystemLimit(context)
         val limit = AppSettings.chargeLimit(context)
         val systemEta = runCatching { manager.computeChargeTimeRemaining() }.getOrDefault(-1L)
         val sample = ChargeSample(now, level, ma, volt, temp, counter, screenOn, net)
-        ChargeStore.update(context, persist = data.current == null) { d ->
+        val previous = data.current ?: data.paused
+        val updated = ChargeStore.update(context, persist = data.current == null) { d ->
             val next = Glue.accept(d, sample, sourceKind(plugged), limit)
-            val log = next.current!!
-            val reached = log.limitAt ?: now.takeIf { limitReached(true, status, level, limit) }
-            next.copy(current = log.copy(limitAt = reached, systemEtaMs = systemEta))
+            val log = ChargeEnd.track(next.current!!, previous, status)
+            next.copy(current = log.copy(systemEtaMs = systemEta))
         }
+        val log = updated.current!!
+        // The marks must survive a restart, so they are written at once.
+        if (log.limitAt != previous?.limitAt || log.fullAt != previous?.fullAt) {
+            ChargeStore.update(context, persist = true) { it }
+        }
+        val known = raw != Long.MIN_VALUE
+        AppSettings.setLearnedLimit(
+            context,
+            learnLimit(
+                AppSettings.learnedLimit(context), status, level,
+                if (known) ChargeMath.smoothedNetMa(Glue.currentSamples(log)) else null,
+            ),
+        )
     }
 
     /** The cable is out: totals go to the history. */

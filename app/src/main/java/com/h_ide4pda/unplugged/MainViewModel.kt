@@ -1,9 +1,14 @@
 package com.h_ide4pda.unplugged
 
 import android.app.Application
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
+import android.content.Context
+import android.os.PowerManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import android.content.SharedPreferences
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -17,6 +22,42 @@ import kotlinx.coroutines.withContext
 data class AppRow(val usage: AppUsage, val name: String, val packageName: String?, val icon: ImageBitmap?)
 
 data class Data(val stats: Stats, val apps: List<AppRow>)
+
+data class AppDrain(val name: String, val icon: ImageBitmap?, val spend: Spend)
+
+data class DrainView(
+    val events: List<TimelineEvent>,
+    val conditions: Map<Condition, Spend>,
+    val apps: List<AppDrain>,
+    val period: DrainPeriod = DrainPeriod.SESSION,
+)
+
+private fun buildDrain(context: Context, start: Long, period: DrainPeriod): DrainView {
+    val battery = readBattery(context)
+    val now = System.currentTimeMillis()
+    val current = TimelineEvent(
+        now, battery.level, battery.chargeUah, context.getSystemService(PowerManager::class.java).isInteractive,
+        currentNet(context), !battery.charging,
+    )
+    val events = Timeline.window(TimelineStore.load(context), start, current)
+    val usage = mutableListOf<UsageEvent>()
+    val query = context.getSystemService(UsageStatsManager::class.java).queryEvents(start - Timeline.LOOKBACK_MS, now)
+    val e = UsageEvents.Event()
+    while (query.hasNextEvent()) {
+        query.getNextEvent(e)
+        if (e.eventType in Timeline.USAGE_TYPES) usage += UsageEvent(e.timeStamp, e.eventType, e.packageName.orEmpty())
+    }
+    val pm = context.packageManager
+    val apps = Timeline.forApps(events, Timeline.foreground(usage, start, now))
+        .filter { it.value.ms >= 60_000 }.entries.sortedByDescending { it.value.mah }.take(30)
+        .map { (pkg, spend) ->
+            runCatching {
+                val info = pm.getApplicationInfo(pkg, 0)
+                AppDrain(pm.getApplicationLabel(info).toString(), pm.getApplicationIcon(info).toBitmap(96, 96).asImageBitmap(), spend)
+            }.getOrDefault(AppDrain(pkg, null, spend))
+        }
+    return DrainView(events, Timeline.byCondition(events), apps, period)
+}
 
 private data class Label(val name: String, val packageName: String?, val icon: ImageBitmap?)
 
@@ -46,20 +87,45 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var notifyEnabled by mutableStateOf(AppSettings.notifyEnabled(app))
         private set
 
-    var chargeLimit by mutableIntStateOf(AppSettings.chargeLimit(app))
+    var limit by mutableStateOf(AppSettings.limit(app))
         private set
+    val chargeLimit get() = limit.percent
+
+    // The service and the recorder change the limit too. Held in a field: the prefs keep it weakly.
+    private val limitListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+        limit = AppSettings.limit(getApplication())
+    }
+
+    init {
+        AppSettings.registerListener(app, limitListener)
+    }
+
+    override fun onCleared() = AppSettings.unregisterListener(getApplication(), limitListener)
     var pendingAt by mutableStateOf<Long?>(null)
         private set
+    var drain by mutableStateOf<DrainView?>(null)
+        private set
+
+    /** "Where the charge went": from the start of the shown session to now. */
+    fun loadDrain(period: DrainPeriod) {
+        val context = getApplication<Application>()
+        val start = period.start(System.currentTimeMillis(), data?.stats?.startClock?.let(::clockMs))
+        drain = null
+        viewModelScope.launch {
+            drain = withContext(Dispatchers.IO) {
+                runCatching { buildDrain(context, start, period) }
+                    .getOrDefault(DrainView(emptyList(), emptyMap(), emptyList(), period))
+            }
+        }
+    }
 
     /** Called on every ACTION_BATTERY_CHANGED while the screen is open. */
     fun pollBattery() {
         battery = readBattery(getApplication())
     }
 
-    fun setLimit(value: Int) {
-        chargeLimit = value
-        AppSettings.setChargeLimit(getApplication(), value)
-    }
+    /** Null goes back to the learned limit. */
+    fun setManualLimit(value: Int?) = AppSettings.setManualLimit(getApplication(), value)
 
     private fun syncSession() {
         pendingAt = SessionStore.get(getApplication()).pending?.atMs

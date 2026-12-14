@@ -37,6 +37,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        refreshSystemLimit(this)
         // Brings the service back if the system stopped it.
         NotificationService.sync(this)
     }

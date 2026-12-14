@@ -57,6 +57,8 @@ data class ChargeState(
     val carriedGain: Int = 0,
     /** The limit was already handled in this charge: no second question or reset. */
     val decided: Boolean = false,
+    /** The limit was reached in this charge; the snapshot may still be missing (then it is retried). */
+    val reached: Boolean = false,
 ) {
     fun gain(level: Int) = carriedGain + level - connectLevel
 }
@@ -151,6 +153,8 @@ fun Stats.minus(s: Stats): Stats {
                 onMah = d(a.onMah, b?.onMah ?: 0.0),
                 offMah = d(a.offMah, b?.offMah ?: 0.0),
                 components = a.components.mapValues { (k, v) -> d(v, b?.components?.get(k) ?: 0.0) },
+                componentsOn = a.componentsOn.mapValues { (k, v) -> d(v, b?.componentsOn?.get(k) ?: 0.0) },
+                componentsOff = a.componentsOff.mapValues { (k, v) -> d(v, b?.componentsOff?.get(k) ?: 0.0) },
                 fgMs = nl(a.fgMs, b?.fgMs),
                 bgMs = nl(a.bgMs, b?.bgMs),
                 fgsMs = nl(a.fgsMs, b?.fgsMs),
@@ -166,6 +170,11 @@ fun Stats.minus(s: Stats): Stats {
             )
         },
         globalRest = rest,
+        procs = s.procs.associate { (it.uid to it.name) to it.cpuMs }.let { old ->
+            procs.map { it.copy(cpuMs = l(it.cpuMs, old[it.uid to it.name] ?: 0L)) }.filter { it.cpuMs > 0 }
+        },
+        systemUids = systemUids.mapValues { (k, v) -> d(v, s.systemUids[k] ?: 0.0) },
+        systemCpu = systemCpu.mapValues { (k, v) -> d(v, s.systemCpu[k] ?: 0.0) },
     )
 }
 
@@ -186,6 +195,9 @@ object StatsJson {
         putOpt("startLevel", s.startLevel)
         put("globalRest", JSONObject(s.globalRest as Map<*, *>))
         put("apps", org.json.JSONArray(s.apps.map(::appJson)))
+        put("procs", org.json.JSONArray(s.procs.map { org.json.JSONArray(listOf(it.uid, it.name, it.cpuMs)) }))
+        put("sysUids", JSONObject(s.systemUids.mapKeys { it.key.toString() } as Map<*, *>))
+        put("sysCpu", JSONObject(s.systemCpu.mapKeys { it.key.toString() } as Map<*, *>))
     }
 
     private fun appJson(a: AppUsage) = JSONObject().apply {
@@ -206,9 +218,16 @@ object StatsJson {
         putOpt("radio", a.radioMs)
         putOpt("radioPct", a.radioPercent)
         putOpt("wakeups", a.wakeups)
+        if (a.componentsOn.isNotEmpty()) put("con", JSONObject(a.componentsOn as Map<*, *>))
+        if (a.componentsOff.isNotEmpty()) put("coff", JSONObject(a.componentsOff as Map<*, *>))
     }
 
     private fun JSONObject.long(key: String) = if (has(key)) getLong(key) else null
+
+    private fun JSONObject.optDoubleMap(key: String): Map<String, Double> =
+        optJSONObject(key)?.let { o -> o.keys().asSequence().associateWith { o.getDouble(it) } }.orEmpty()
+
+    private fun JSONObject.intKeyMap(key: String): Map<Int, Double> = optDoubleMap(key).mapKeys { it.key.toInt() }
 
     private fun JSONObject.doubleMap(key: String): Map<String, Double> {
         val o = getJSONObject(key)
@@ -252,8 +271,15 @@ object StatsJson {
                     radioMs = a.long("radio"),
                     radioPercent = if (a.has("radioPct")) a.getDouble("radioPct") else null,
                     wakeups = a.long("wakeups"),
+                    componentsOn = a.optDoubleMap("con"),
+                    componentsOff = a.optDoubleMap("coff"),
                 )
             },
+            procs = o.optJSONArray("procs")?.let { p ->
+                List(p.length()) { p.getJSONArray(it).let { r -> Proc(r.getInt(0), r.getString(1), r.getLong(2)) } }
+            }.orEmpty(),
+            systemUids = o.intKeyMap("sysUids"),
+            systemCpu = o.intKeyMap("sysCpu"),
         )
     }
 
@@ -291,6 +317,7 @@ object StatsJson {
             putOpt("unplugLevel", s.charge.unplugLevel)
             put("carried", s.charge.carriedGain)
             put("decided", s.charge.decided)
+            put("reached", s.charge.reached)
         })
     }
 
@@ -314,6 +341,7 @@ object StatsJson {
                 if (c.has("unplugLevel")) c.getInt("unplugLevel") else null,
                 c.optInt("carried"),
                 c.optBoolean("decided"),
+                c.optBoolean("reached"),
             ),
         )
     }
@@ -342,6 +370,7 @@ object SessionStore {
             target.finishWrite(stream)
         } catch (e: Exception) {
             target.failWrite(stream)
+            runCatching { android.util.Log.w("Unplugged", "session.json was not written: ${e.javaClass.simpleName} ${e.message}") }
             return old
         }
         cache = new
