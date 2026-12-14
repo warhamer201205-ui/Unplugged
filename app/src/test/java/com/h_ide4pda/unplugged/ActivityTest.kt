@@ -114,6 +114,57 @@ Statistics since last charge:
         assertEquals(a.alarmWakeups, back.alarmWakeups)
     }
 
+    private fun dump(radio: String) = """
+Statistics since last charge:
+  Start clock time: 2026-12-13-18-02-59
+  Time on battery: 5h 0m 33s 930ms (100,0%) realtime, 3h 1m 2s 5ms (60,2%) uptime
+  Discharge: 100 mAh
+
+  Estimated power use (mAh):
+    Capacity: 5798, Computed drain: 1170, actual drain: 1170
+    UID u0a486: 82.1 fg: 15.8 (36m 58s 933ms)
+      cpu=32.0
+
+  u0a486:
+    Mobile radio active: $radio
+    Wake lock telegram:audio_record_lock: 31s 476ms full (3 times) realtime
+    Wake lock WindowManager/displayId:0: 4m 4s 838ms full (26 times)
+    Wake lock GCoreFlp realtime
+"""
+
+    @Test fun realCherrygramLines() {
+        val before = Parser.parse(dump("1h 15m 18s 484ms (27,2%) 242x @ 59.4 mspp"))
+        val now = Parser.parse(dump("1h 15m 24s 312ms (26,4%) 245x @ 59.0 mspp"))
+        val d = now.minus(before).apps.single { it.uid == 10486 }
+        assertEquals(5_828L, d.radioMs)
+        assertEquals(3L, d.radioCount)
+        // "full" wake locks are not partial ones, and a line without time is skipped.
+        assertNull(now.apps.single { it.uid == 10486 }.wakelockMs)
+    }
+
+    @Test fun snapshotWithoutActivityFieldsHidesCounts() {
+        val now = Parser.parse(dump("1h 15m 24s 312ms (26,4%) 245x @ 59.0 mspp"))
+        val oldSnapshot = Parser.parse(dump("1h 15m 18s 484ms (27,2%) 242x @ 59.4 mspp")).let {
+            it.copy(hasActivity = false, apps = it.apps.map { a -> a.copy(radioCount = null) })
+        }
+        val d = now.minus(oldSnapshot).apps.single { it.uid == 10486 }
+        assertEquals(5_828L, d.radioMs)
+        assertNull(d.radioCount)
+        assertNull(d.wakelockMs)
+        assertNull(d.alarmWakeups)
+    }
+
+    @Test fun storedSnapshotMarker() {
+        val s = Parser.parse(dump("1h 15m 18s 484ms (27,2%) 242x @ 59.4 mspp"))
+        assertTrue(StatsJson.fromJson(StatsJson.toJson(s)).hasActivity)
+        val json = StatsJson.toJson(s)
+        json.remove("act")
+        assertTrue("0.1.13 snapshot has the radio count", StatsJson.fromJson(json).hasActivity)
+        val old = StatsJson.toJson(s.copy(hasActivity = false, apps = s.apps.map { it.copy(radioCount = null, wakelockMs = null) }))
+        old.remove("act")
+        assertTrue("0.1.12 snapshot has none", !StatsJson.fromJson(old).hasActivity)
+    }
+
     @Test fun sortHidesZerosAndOrders() {
         val list = listOf(
             AppUsage(1, radioMs = 100, btScanMs = 5),

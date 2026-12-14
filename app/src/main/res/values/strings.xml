@@ -252,7 +252,6 @@
     <string name="act_bt_value">%1$s, %2$s in background</string>
     <string name="act_gps">GPS</string>
     <string name="act_alarms">Woke the phone</string>
-    <string name="act_alarms_value">%1$d times</string>
     <string name="act_note">Time, not mAh. The system does not estimate modem drain — look at the time. Time may overlap between apps.</string>
     <plurals name="act_times">
         <item quantity="one">%d time</item>
@@ -264,4 +263,7 @@
     <string name="sort_bt">Bluetooth</string>
     <string name="sort_empty">No apps with this activity</string>
     <string name="drain_radio_top">Most mobile data wakeups</string>
+    <string name="d_lt_m">&lt;1 min</string>
+    <string name="app_info_open">Open system App info</string>
+    <string name="app_info_failed">Could not open the app settings</string>
 </resources>

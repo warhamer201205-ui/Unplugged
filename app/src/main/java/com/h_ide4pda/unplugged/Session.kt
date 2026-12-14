@@ -148,6 +148,9 @@ fun Stats.minus(s: Stats): Stats {
         apps = apps.map { a ->
             val b = before[a.uid]
             val radio = nl(a.radioMs, b?.radioMs)
+            // A snapshot without the activity fields cannot be subtracted: hide them instead of lying.
+            val act = s.hasActivity
+            fun an(x: Long?, y: Long?): Long? = if (act) nl(x, y) else null
             a.copy(
                 totalMah = d(a.totalMah, b?.totalMah ?: 0.0),
                 onMah = d(a.onMah, b?.onMah ?: 0.0),
@@ -167,14 +170,14 @@ fun Stats.minus(s: Stats): Stats {
                 // The share of time is relative to the session length, so it is recounted.
                 radioPercent = radio?.let { if (onBattery > 0) it * 100.0 / onBattery else null },
                 wakeups = nl(a.wakeups, b?.wakeups),
-                radioCount = nl(a.radioCount, b?.radioCount),
-                btScanMs = nl(a.btScanMs, b?.btScanMs),
-                btScanBgMs = nl(a.btScanBgMs, b?.btScanBgMs),
-                gpsMs = nl(a.gpsMs, b?.gpsMs),
-                wakelockMs = nl(a.wakelockMs, b?.wakelockMs),
-                wakelockTop = a.wakelockTop.mapValues { (k, v) -> l(v, b?.wakelockTop?.get(k) ?: 0L) }
+                radioCount = an(a.radioCount, b?.radioCount),
+                btScanMs = an(a.btScanMs, b?.btScanMs),
+                btScanBgMs = an(a.btScanBgMs, b?.btScanBgMs),
+                gpsMs = an(a.gpsMs, b?.gpsMs),
+                wakelockMs = an(a.wakelockMs, b?.wakelockMs),
+                wakelockTop = if (!act) emptyMap() else a.wakelockTop.mapValues { (k, v) -> l(v, b?.wakelockTop?.get(k) ?: 0L) }
                     .filterValues { it > 0 },
-                alarmWakeups = nl(a.alarmWakeups, b?.alarmWakeups),
+                alarmWakeups = an(a.alarmWakeups, b?.alarmWakeups),
             )
         },
         globalRest = rest,
@@ -205,6 +208,7 @@ object StatsJson {
         put("apps", org.json.JSONArray(s.apps.map(::appJson)))
         put("procs", org.json.JSONArray(s.procs.map { org.json.JSONArray(listOf(it.uid, it.name, it.cpuMs)) }))
         put("sysUids", JSONObject(s.systemUids.mapKeys { it.key.toString() } as Map<*, *>))
+        put("act", s.hasActivity)
         put("sysCpu", JSONObject(s.systemCpu.mapKeys { it.key.toString() } as Map<*, *>))
     }
 
@@ -302,6 +306,10 @@ object StatsJson {
             }.orEmpty(),
             systemUids = o.intKeyMap("sysUids"),
             systemCpu = o.intKeyMap("sysCpu"),
+            // 0.1.13 stored the fields without a marker; the radio count or wake lock time shows they are there.
+            hasActivity = o.optBoolean("act", (0 until array.length()).any {
+                array.getJSONObject(it).let { a -> a.has("radioN") || a.has("wl") || a.has("bt") || a.has("alarms") }
+            }),
         )
     }
 

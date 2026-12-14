@@ -229,7 +229,7 @@ private fun Tile(label: Int, value: String, modifier: Modifier, hot: Boolean = f
             stringResource(label),
             style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
+            maxLines = 2,
         )
         Text(
             value,

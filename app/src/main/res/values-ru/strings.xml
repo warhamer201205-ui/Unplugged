@@ -254,7 +254,6 @@
     <string name="act_bt_value">%1$s, в фоне %2$s</string>
     <string name="act_gps">GPS</string>
     <string name="act_alarms">Будило телефон</string>
-    <string name="act_alarms_value">%1$d раз</string>
     <string name="act_note">Время, а не мА·ч. Система не оценивает расход модема — смотрите на время. У разных приложений время может пересекаться.</string>
     <plurals name="act_times">
         <item quantity="one">%d раз</item>
@@ -268,4 +267,7 @@
     <string name="sort_bt">Bluetooth</string>
     <string name="sort_empty">Нет приложений с такой активностью</string>
     <string name="drain_radio_top">Чаще всего будили мобильный интернет</string>
+    <string name="d_lt_m">&lt;1 мин</string>
+    <string name="app_info_open">Открыть «О приложении» в настройках системы</string>
+    <string name="app_info_failed">Не удалось открыть настройки приложения</string>
 </resources>

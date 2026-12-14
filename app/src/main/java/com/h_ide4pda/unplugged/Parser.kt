@@ -65,6 +65,11 @@ data class Stats(
     /** The UIDs merged into "System processes": total and CPU drain of each, mAh. */
     val systemUids: Map<Int, Double> = emptyMap(),
     val systemCpu: Map<Int, Double> = emptyMap(),
+    /**
+     * The activity fields of the apps are known. False for a stored snapshot made before they existed:
+     * subtracting it would count them from the start of the system statistics.
+     */
+    val hasActivity: Boolean = true,
 )
 
 object Parser {

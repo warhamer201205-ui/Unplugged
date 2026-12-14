@@ -5,6 +5,10 @@ package com.h_ide4pda.unplugged
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Settings
@@ -486,8 +490,7 @@ private fun ScreenCard(title: Int, icon: Int, ms: Long, percent: Int, mah: Doubl
             stringResource(title),
             style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            softWrap = false,
+            maxLines = 2,
         )
         Text(duration(context, ms), style = MaterialTheme.typography.titleLarge)
         Text(stringResource(R.string.pct_mah, percent, num(mah, 0)))
@@ -554,10 +557,10 @@ private val SORT_NAMES = mapOf(
 /** "1 h 15 min · 242 times" for the sort the list is in. */
 internal fun activityText(context: Context, app: AppUsage, sort: AppSort): String = when (sort) {
     AppSort.RADIO -> listOfNotNull(
-        duration(context, app.radioMs ?: 0),
+        shortDuration(context, app.radioMs ?: 0),
         app.radioCount?.takeIf { it > 0 }?.let { timesText(context, it) },
     ).joinToString(" · ")
-    AppSort.WAKE -> duration(context, app.wakelockMs ?: 0)
+    AppSort.WAKE -> shortDuration(context, app.wakelockMs ?: 0)
     AppSort.BLUETOOTH -> btText(context, app) ?: ""
     AppSort.USAGE -> ""
 }
@@ -567,8 +570,8 @@ internal fun timesText(context: Context, n: Long): String =
 
 internal fun btText(context: Context, app: AppUsage): String? {
     val total = app.btScanMs?.takeIf { it > 0 } ?: return null
-    val bg = app.btScanBgMs?.takeIf { it > 0 } ?: return duration(context, total)
-    return context.getString(R.string.act_bt_value, duration(context, total), duration(context, bg))
+    val bg = app.btScanBgMs?.takeIf { it > 0 } ?: return shortDuration(context, total)
+    return context.getString(R.string.act_bt_value, shortDuration(context, total), shortDuration(context, bg))
 }
 
 private fun LazyListScope.apps(
@@ -659,14 +662,37 @@ private val COMPONENT_NAMES = mapOf(
     Calc.UNEXPLAINED to R.string.c_unexplained,
 )
 
+/** The system "App info" screen: permissions, notifications, stop, uninstall. */
+private fun openAppInfo(context: Context, pkg: String) {
+    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", pkg, null))
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    try {
+        context.startActivity(intent)
+    } catch (e: Exception) {
+        Toast.makeText(context, R.string.app_info_failed, Toast.LENGTH_SHORT).show()
+    }
+}
+
 private fun LazyListScope.detail(model: MainViewModel, stats: Stats, row: AppRow) {
     val app = row.usage
     item {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        val context = LocalContext.current
+        val pkg = row.packageName?.takeIf { row.canOpen }
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                .then(if (pkg != null) Modifier.clickable { openAppInfo(context, pkg) } else Modifier)
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             AppIcon(row)
-            Column {
+            Column(Modifier.weight(1f)) {
                 row.packageName?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             }
+            if (pkg != null) Icon(
+                painterResource(R.drawable.ic_open_in_new), stringResource(R.string.app_info_open), Modifier.size(18.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
     item {
@@ -738,14 +764,13 @@ private fun LazyListScope.detail(model: MainViewModel, stats: Stats, row: AppRow
     }
     item {
         val context = LocalContext.current
-        fun time(ms: Long?) = ms?.takeIf { it > 0 }?.let { duration(context, it) }
+        fun time(ms: Long?) = ms?.takeIf { it > 0 }?.let { shortDuration(context, it) }
         fun traffic(rx: Long?, tx: Long?) =
             if ((rx ?: 0) + (tx ?: 0) > 0) "${bytes(context, rx ?: 0)} ↓ · ${bytes(context, tx ?: 0)} ↑" else null
-        val radio = time(app.radioMs)?.let { text ->
-            listOfNotNull(text, app.radioCount?.takeIf { it > 0 }?.let { timesText(context, it) }).joinToString(" · ")
-        }
+        val radio = listOfNotNull(time(app.radioMs), app.radioCount?.takeIf { it > 0 }?.let { timesText(context, it) })
+            .takeIf { it.isNotEmpty() }?.joinToString(" · ")
         val gps = time(app.gpsMs)
-        val alarms = app.alarmWakeups?.takeIf { it > 0 }?.let { context.getString(R.string.act_alarms_value, it.toInt()) }
+        val alarms = app.alarmWakeups?.takeIf { it > 0 }?.let { timesText(context, it) }
         val newLines = listOf(
             R.string.act_radio to radio,
             R.string.act_wake to time(app.wakelockMs),
@@ -767,7 +792,7 @@ private fun LazyListScope.detail(model: MainViewModel, stats: Stats, row: AppRow
                 Line(stringResource(label), value.orEmpty())
                 if (label == R.string.act_wake) Activity.topWakelocks(app).forEach { (name, ms) ->
                     Text(
-                        "$name · ${duration(context, ms)}",
+                        "$name · ${shortDuration(context, ms)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,

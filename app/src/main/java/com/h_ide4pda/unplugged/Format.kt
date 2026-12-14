@@ -26,6 +26,10 @@ fun duration(context: Context, ms: Long): String {
     }
 }
 
+/** Like [duration], but a positive time under a minute reads "<1 min" instead of "0 min". */
+fun shortDuration(context: Context, ms: Long): String =
+    if (ms in 1 until 60_000) context.getString(R.string.d_lt_m) else duration(context, ms)
+
 /** "2026-12-05-19-08-49" → local clock time; the date is added when it is not today. */
 fun startTime(context: Context, raw: String): String {
     val date = runCatching { SimpleDateFormat("yyyy-MM-dd-HH-mm-ss", Locale.US).parse(raw) }.getOrNull() ?: return raw

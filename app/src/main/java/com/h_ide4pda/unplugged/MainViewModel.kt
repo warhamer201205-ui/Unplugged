@@ -19,7 +19,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-data class AppRow(val usage: AppUsage, val name: String, val packageName: String?, val icon: ImageBitmap?)
+/** [canOpen]: the UID has exactly one package, so the system "App info" screen can be opened. */
+data class AppRow(
+    val usage: AppUsage, val name: String, val packageName: String?, val icon: ImageBitmap?,
+    val canOpen: Boolean = false,
+)
 
 data class Data(val stats: Stats, val apps: List<AppRow>)
 
@@ -59,7 +63,7 @@ private fun buildDrain(context: Context, start: Long, period: DrainPeriod): Drai
     return DrainView(events, Timeline.byCondition(events), apps, period)
 }
 
-private data class Label(val name: String, val packageName: String?, val icon: ImageBitmap?)
+private data class Label(val name: String, val packageName: String?, val icon: ImageBitmap?, val canOpen: Boolean = false)
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("settings", 0)
@@ -218,7 +222,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun describe(usage: AppUsage): AppRow {
         val label = labels.getOrPut(usage.uid) { lookup(usage.uid) }
-        return AppRow(usage, label.name, label.packageName, label.icon)
+        return AppRow(usage, label.name, label.packageName, label.icon, label.canOpen)
     }
 
     private fun lookup(uid: Int): Label {
@@ -231,7 +235,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val info = pm.getApplicationInfo(first, 0)
             var name = pm.getApplicationLabel(info).toString()
             if (packages.size > 1) name = context.getString(R.string.and_more, name, packages.size - 1)
-            Label(name, first, pm.getApplicationIcon(info).toBitmap(120, 120).asImageBitmap())
+            Label(name, first, pm.getApplicationIcon(info).toBitmap(120, 120).asImageBitmap(), packages.size == 1)
         }.getOrDefault(Label(first, first, null))
     }
 }
