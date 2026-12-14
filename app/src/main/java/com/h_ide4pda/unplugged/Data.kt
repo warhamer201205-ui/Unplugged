@@ -93,7 +93,7 @@ object HistoryStore {
             },
             sessionMax = max.keys().asSequence().associateWith { max.getInt(it) },
             firstTime = json.optLong("firstTime").takeIf { it > 0 },
-        )
+        ).withEpochKeys()
     }.getOrDefault(History())
 
     @Synchronized
@@ -101,7 +101,7 @@ object HistoryStore {
         val history = load(context).add(
             Snapshot(
                 System.currentTimeMillis(), battery.level, battery.chargeUah,
-                battery.charging, stats.startClock, stats.amountUpper,
+                battery.charging, startEpoch(stats)?.toString() ?: stats.startClock, stats.amountUpper,
             ),
         )
         val json = JSONObject()

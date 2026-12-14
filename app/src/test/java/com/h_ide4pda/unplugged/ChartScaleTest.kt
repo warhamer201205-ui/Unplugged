@@ -43,4 +43,24 @@ class ChartScaleTest {
         assertEquals(0, ChartScale.nearest(times, -5L))
         assertEquals(-1, ChartScale.nearest(emptyList(), 1L))
     }
+
+    @Test fun temperatureLabelsAreEvenlySpacedOnGridLines() {
+        val (low, high) = ChartScale.tempRange(30.5, 41.5)
+        val labels = ChartScale.labels(low, high, ChartScale.tempLabelStep(low, high))
+        val grid = (low..high step 2).toList()
+        org.junit.Assert.assertTrue(grid.containsAll(labels))
+        val height = 72f
+        val pad = 8f
+        val ys = labels.map { ChartScale.y(it.toDouble(), low.toDouble(), high.toDouble(), height, pad) }
+        val gaps = ys.zipWithNext { a, b -> a - b }
+        gaps.forEach { org.junit.Assert.assertEquals(gaps.first(), it, 0.001f) }
+        // Nothing needs pushing inside: a label of height 2·pad fits around every line.
+        ys.forEach { org.junit.Assert.assertTrue(it - pad >= -0.001f && it + pad <= height + 0.001f) }
+    }
+
+    @Test fun powerAxisEndsKeepRoomForTheirLabels() {
+        org.junit.Assert.assertEquals(112f, ChartScale.y(0.0, 0.0, 40.0, 120f, 8f), 0.001f)
+        org.junit.Assert.assertEquals(8f, ChartScale.y(40.0, 0.0, 40.0, 120f, 8f), 0.001f)
+        org.junit.Assert.assertEquals(60f, ChartScale.y(20.0, 0.0, 40.0, 120f, 8f), 0.001f)
+    }
 }

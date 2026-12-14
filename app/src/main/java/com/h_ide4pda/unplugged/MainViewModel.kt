@@ -36,14 +36,14 @@ data class DrainView(
     val period: DrainPeriod = DrainPeriod.SESSION,
 )
 
-private fun buildDrain(context: Context, start: Long, period: DrainPeriod): DrainView {
+private fun buildDrain(context: Context, start: Long, period: DrainPeriod, stats: Stats?): DrainView {
     val battery = readBattery(context)
     val now = System.currentTimeMillis()
     val current = TimelineEvent(
         now, battery.level, battery.chargeUah, context.getSystemService(PowerManager::class.java).isInteractive,
         currentNet(context), !battery.charging,
     )
-    val events = Timeline.window(TimelineStore.load(context), start, current)
+    val recorded = Timeline.window(TimelineStore.load(context), start, current)
     val usage = mutableListOf<UsageEvent>()
     val query = context.getSystemService(UsageStatsManager::class.java).queryEvents(start - Timeline.LOOKBACK_MS, now)
     val e = UsageEvents.Event()
@@ -51,6 +51,27 @@ private fun buildDrain(context: Context, start: Long, period: DrainPeriod): Drai
         query.getNextEvent(e)
         if (e.eventType in Timeline.USAGE_TYPES) usage += UsageEvent(e.timeStamp, e.eventType, e.packageName.orEmpty())
     }
+    // Average current of the session with the screen on and off; equal weights while unknown.
+    fun current(mah: Double?, ms: Long?) = if (mah != null && ms != null && mah > 0 && ms > 0) mah / (ms / 3_600_000.0) else null
+    val onMa = current(stats?.screenOnDischargeMah, stats?.screenOnMs)
+    val offMa = current(stats?.screenOffDischargeMah, stats?.screenOffMs)
+    val events = if (onMa != null && offMa != null) Timeline.withScreen(recorded, usage, onMa, offMa)
+    else Timeline.withScreen(recorded, usage)
+    // One line per opening of the screen, to see what the weights change.
+    fun rows(list: List<TimelineEvent>) = Timeline.byCondition(list).entries.joinToString("; ") { (k, v) ->
+        "${if (k.screenOn) "on" else "off"}/net${k.net} ${v.ms / 60_000} min ${v.mah.toInt()} mAh"
+    }
+    val byEvents = Timeline.screenTime(usage, start, now)
+    val screenEvents = usage.count { it.t in start..now && (it.type == Timeline.SCREEN_ON || it.type == Timeline.SCREEN_OFF) }
+    val stored = Timeline.intervals(recorded).partition { it.first.screenOn }
+    fun minutes(list: List<Pair<TimelineEvent, TimelineEvent>>) = list.sumOf { it.second.t - it.first.t } / 60_000
+    android.util.Log.i(
+        "Unplugged",
+        "drain: ${Timeline.mixed(recorded, usage)} mixed stretches, on ${onMa?.toInt()} mA, off ${offMa?.toInt()} mA; " +
+            "by time: ${rows(Timeline.withScreen(recorded, usage))}; weighted: ${rows(events)}; " +
+            "screen by usage events: on ${byEvents.first / 60_000} min, off ${byEvents.second / 60_000} min, " +
+            "$screenEvents events; by stored timeline: on ${minutes(stored.first)} min, off ${minutes(stored.second)} min",
+    )
     val pm = context.packageManager
     val apps = Timeline.forApps(events, Timeline.foreground(usage, start, now))
         .filter { it.value.ms >= 60_000 }.entries.sortedByDescending { it.value.mah }.take(30)
@@ -101,6 +122,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     init {
+        android.util.Log.i("Unplugged", "app opened, access=${hasAccess(app)}")
+        SessionStore.reportStart = "app"
         AppSettings.registerListener(app, limitListener)
     }
 
@@ -117,7 +140,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         drain = null
         viewModelScope.launch {
             drain = withContext(Dispatchers.IO) {
-                runCatching { buildDrain(context, start, period) }
+                runCatching { buildDrain(context, start, period, data?.stats) }
                     .getOrDefault(DrainView(emptyList(), emptyMap(), emptyList(), period))
             }
         }
@@ -203,7 +226,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     raw = reading.raw
                     val history = HistoryStore.record(context, reading.stats, readBattery(context))
                     // Own session: show current minus the snapshot; drop it if the system reset.
-                    SessionStore.edit(context) { it.validFor(reading.stats) }
+                    SessionStore.validate(context, reading.stats)
                     val stats = SessionStore.get(context).shown(reading.stats)
                     Data(stats, stats.apps.map(::describe)) to history
                 }

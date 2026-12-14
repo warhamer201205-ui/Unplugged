@@ -70,6 +70,11 @@ data class Stats(
      * subtracting it would count them from the start of the system statistics.
      */
     val hasActivity: Boolean = true,
+    /**
+     * [startClock] as absolute time, converted when read, in the zone it was printed in. Snapshots are
+     * compared by this, so a flight to another time zone is not a reset.
+     */
+    val startEpochMs: Long? = clockMs(startClock),
 )
 
 object Parser {

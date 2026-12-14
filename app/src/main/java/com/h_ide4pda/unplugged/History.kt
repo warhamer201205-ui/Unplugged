@@ -15,11 +15,29 @@ data class History(
     val sessionMax: Map<String, Int> = emptyMap(),
     val firstTime: Long? = null,
 ) {
-    fun add(s: Snapshot): History = History(
-        (snapshots + s).takeLast(LIMIT),
-        sessionMax + (s.session to maxOf(sessionMax[s.session] ?: 0, s.amountUpper)),
-        firstTime ?: s.time,
-    )
+    fun add(s: Snapshot): History {
+        // A shifted start clock is the same session: it is renamed, not counted twice.
+        val last = snapshots.lastOrNull()
+        val old = last?.takeIf {
+            it.session != s.session && s.amountUpper >= it.amountUpper &&
+                sameStart(it.session.toLongOrNull(), s.session.toLongOrNull())
+        }?.session
+        val list = if (old == null) snapshots else snapshots.map { if (it.session == old) it.copy(session = s.session) else it }
+        val max = if (old == null) sessionMax else sessionMax - old
+        val before = maxOf(sessionMax[s.session] ?: 0, old?.let { sessionMax[it] } ?: 0)
+        return History(
+            (list + s).takeLast(LIMIT),
+            max + (s.session to maxOf(before, s.amountUpper)),
+            firstTime ?: s.time,
+        )
+    }
+
+    /** Sessions stored as local clock strings get epoch keys, in the current time zone. */
+    fun withEpochKeys(): History {
+        val max = HashMap<String, Int>()
+        sessionMax.forEach { (key, value) -> sessionKey(key).let { max[it] = maxOf(max[it] ?: 0, value) } }
+        return History(snapshots.map { it.copy(session = sessionKey(it.session)) }, max, firstTime)
+    }
 
     val cycles: Double get() = sessionMax.values.sum() / 100.0
 

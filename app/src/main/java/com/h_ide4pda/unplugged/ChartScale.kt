@@ -29,6 +29,16 @@ object ChartScale {
         return step
     }
 
+    /**
+     * Height of [value] on an axis from [low] to [high]. [pad], half a label, is kept free above and below,
+     * so the labels of the end lines sit on their lines instead of being pushed inside the canvas.
+     */
+    fun y(value: Double, low: Double, high: Double, height: Float, pad: Float): Float =
+        height - pad - ((value - low) / (high - low)).toFloat() * (height - 2 * pad)
+
+    /** The values that carry a label; the grid lines of both axes include every one of them. */
+    fun labels(low: Int, high: Int, step: Int): List<Int> = (low..high step step).toList()
+
     /** Minutes between the time labels, so that at most [maxLabels] fit. */
     fun timeStepMin(spanMs: Long, maxLabels: Int): Int {
         val minutes = spanMs / 60_000.0

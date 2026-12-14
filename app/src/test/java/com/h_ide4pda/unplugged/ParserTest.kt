@@ -82,8 +82,9 @@ Statistics since last charge:
     @Test fun calculations() {
         val s = Parser.parse(sample)
         assertEquals(100, Calc.startLevel(90, 16))
-        assertEquals(84 / (15 / (8_086_221 / 3_600_000.0)), Calc.forecastHours(84, s)!!, 1e-9)
-        assertNull(Calc.forecastHours(84, s.copy(amountScreenOn = 1)))
+        assertEquals(84 * 57.98 / (1057 / (8_086_221 / 3_600_000.0)), Calc.forecastHours(84, s)!!, 1e-9)
+        assertNull(Calc.forecastHours(84, s.copy(screenOnDischargeMah = 49.0)))
+        assertNull(Calc.forecastHours(84, s.copy(capacityMah = null)))
         assertEquals(16.0, Calc.convert(1182.0, Units.CHARGE, s), 1e-9)
     }
 
@@ -101,15 +102,25 @@ Statistics since last charge:
 
     @Test fun overallForecast() {
         val s = Parser.parse(sample)
-        assertEquals(84 / (16 / (18_033_930 / 3_600_000.0)), Calc.overallHours(84, s)!!, 1e-9)
+        assertEquals(84 * 57.98 / (1182 / (18_033_930 / 3_600_000.0)), Calc.overallHours(84, s)!!, 1e-9)
         assertNull(Calc.overallHours(84, s.copy(onBatteryMs = 3_599_999)))
-        assertNull(Calc.overallHours(84, s.copy(amountUpper = 1)))
+        assertNull(Calc.overallHours(84, s.copy(dischargeMah = 49.0)))
     }
 
-    /** vivo keeps the session when topping up to 80%: 75% spent in 18 h 04 min, level now 80%. */
+    /** A little drain: the system still says 0%, the forecast works from mAh. */
+    @Test fun forecastOfSmallDrain() {
+        val s = Parser.parse(sample).copy(
+            capacityMah = 5800.0, amountUpper = 0, amountScreenOn = 0, dischargeMah = 58.0,
+            onBatteryMs = 2 * 3_600_000L, screenOnDischargeMah = 50.0, screenOnMs = 15 * 60_000L,
+        )
+        // 80% is 4640 mAh: at 29 mA 160 h, at 200 mA with the screen on 23.2 h.
+        assertEquals(160.0, Calc.overallHours(80, s)!!, 1e-9)
+        assertEquals(23.2, Calc.forecastHours(80, s)!!, 1e-9)
+        assertNull(Calc.forecastHours(80, s.copy(screenOnMs = 15 * 60_000L - 1)))
+    }
+
     @Test fun overallForecastAfterTopUp() {
-        val s = Parser.parse(sample).copy(amountUpper = 75, onBatteryMs = (18 * 60 + 4) * 60_000L)
-        assertEquals(80 / (75 / (18 + 4 / 60.0)), Calc.overallHours(80, s)!!, 1e-9)
+        val s = Parser.parse(sample).copy(capacityMah = 5800.0, dischargeMah = 4350.0, onBatteryMs = (18 * 60 + 4) * 60_000L)
         assertEquals(19.27, Calc.overallHours(80, s)!!, 0.01)
     }
 

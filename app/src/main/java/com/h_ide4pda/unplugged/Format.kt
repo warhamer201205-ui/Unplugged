@@ -17,6 +17,13 @@ fun num(value: Double, digits: Int = 1, minDigits: Int = 0): String =
 /** Values for apps: anything positive below 0.05 reads as "<0.1". */
 fun small(value: Double): String = if (value > 0 && value < 0.05) "<" + num(0.1) else num(value)
 
+/** A percent of drain or share: under 10 always with one decimal ("4.0"), from 10 with up to [digits]. */
+fun pct(value: Double, digits: Int = 1): String = when {
+    value > 0 && value < 0.05 -> "<" + num(0.1)
+    value < 9.95 -> num(value, 1, 1)
+    else -> num(value, digits)
+}
+
 fun duration(context: Context, ms: Long): String {
     val minutes = ms / 60_000
     return if (minutes >= 60) {

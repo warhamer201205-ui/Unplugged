@@ -95,7 +95,7 @@ fun DrainScreen(model: MainViewModel, onApp: (Int) -> Unit, onBack: () -> Unit) 
                 when {
                     report == null || report.period != period -> item { Text(stringResource(R.string.drain_loading)) }
                     Timeline.intervals(report.events).isEmpty() -> item { Block { Text(stringResource(R.string.drain_empty)) } }
-                    else -> drain(report)
+                    else -> drain(report, model.data?.stats?.capacityMah ?: model.ratedMah.takeIf { it > 0 }?.toDouble())
                 }
                 model.data?.let { radioCard(it.apps, onApp) }
             }
@@ -104,12 +104,13 @@ fun DrainScreen(model: MainViewModel, onApp: (Int) -> Unit, onBack: () -> Unit) 
 }
 
 /** Time, mAh and the total %; for a day or a week no total % (it can pass 100), only the rate. */
-fun spendText(context: Context, s: Spend, period: DrainPeriod): String {
-    val rate = context.getString(R.string.drain_rate, num(s.percentPerHour))
+fun spendText(context: Context, s: Spend, period: DrainPeriod, capacityMah: Double?): String {
+    val perHour = Calc.perHour(s.mah, s.percent, s.ms, capacityMah) ?: 0.0
+    val rate = context.getString(R.string.drain_rate, Calc.rateText(perHour))
     if (!period.showsTotalPercent) {
         return context.getString(R.string.drain_spend_short, duration(context, s.ms), num(s.mah, 0)) + " · " + rate
     }
-    val base = context.getString(R.string.drain_spend, duration(context, s.ms), num(s.mah, 0), num(s.percent))
+    val base = context.getString(R.string.drain_spend, duration(context, s.ms), num(s.mah, 0), if (s.percent < 0.05 && s.mah > 0) "<1" else pct(s.percent))
     return "$base · $rate"
 }
 
@@ -122,7 +123,7 @@ private fun netName(net: Int) = stringResource(
     },
 )
 
-private fun LazyListScope.drain(r: DrainView) {
+private fun LazyListScope.drain(r: DrainView, capacityMah: Double?) {
     item {
         Block(padding = 14.dp) {
             Title(R.string.drain_chart)
@@ -141,7 +142,7 @@ private fun LazyListScope.drain(r: DrainView) {
                         "${stringResource(if (k.screenOn) R.string.cond_screen_on else R.string.cond_screen_off)} + ${netName(k.net)}",
                         style = MaterialTheme.typography.titleSmall,
                     )
-                    Text(spendText(context, s, r.period))
+                    Text(spendText(context, s, r.period, capacityMah))
                 }
             }
         }
@@ -164,7 +165,7 @@ private fun LazyListScope.drain(r: DrainView) {
                     Column(Modifier.weight(1f)) {
                         Text(a.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
-                            spendText(context, a.spend, r.period),
+                            spendText(context, a.spend, r.period, capacityMah),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

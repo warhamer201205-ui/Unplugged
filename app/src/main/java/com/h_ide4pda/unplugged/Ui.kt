@@ -296,6 +296,7 @@ internal fun Bar(fraction: Double, height: Int = 4) {
 private fun AccessScreen(model: MainViewModel, modifier: Modifier, onOpen: () -> Unit) {
     val context = LocalContext.current
     val commands = PERMISSIONS.map { "pm grant ${context.packageName} $it" }
+    val adbCommands = commands.map { "adb shell $it" }
     Box(modifier) {
         Page {
             item {
@@ -312,6 +313,12 @@ private fun AccessScreen(model: MainViewModel, modifier: Modifier, onOpen: () ->
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(stringResource(R.string.access_text), textAlign = TextAlign.Center)
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        stringResource(R.string.access_required),
+                        style = MaterialTheme.typography.titleSmall,
+                        textAlign = TextAlign.Center,
+                    )
                 }
             }
             item {
@@ -333,32 +340,32 @@ private fun AccessScreen(model: MainViewModel, modifier: Modifier, onOpen: () ->
                     }
                 }
             }
-            item { CommandCard(R.string.shizuku_title, R.string.shizuku_text, commands.joinToString("\n")) }
-            item {
-                CommandCard(R.string.adb_title, R.string.adb_text, commands.joinToString("\n") { "adb shell $it" })
-            }
+            item { CommandCard(R.string.shizuku_title, R.string.shizuku_text, commands) }
+            item { CommandCard(R.string.adb_title, R.string.adb_text, adbCommands) }
             item { Text(stringResource(R.string.access_footer), style = MaterialTheme.typography.bodySmall) }
         }
     }
 }
 
 @Composable
-private fun CommandCard(title: Int, text: Int, command: String) {
+private fun CommandCard(title: Int, text: Int, commands: List<String>) {
     val context = LocalContext.current
     Block {
         Title(title)
         Text(stringResource(text))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                command,
-                Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant).padding(12.dp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontFamily = FontFamily.Monospace,
-                style = MaterialTheme.typography.bodySmall,
-            )
-            IconButton(onClick = { copy(context, command) }) {
-                Icon(painterResource(R.drawable.ic_copy), stringResource(R.string.copy))
+        commands.forEach { command ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    command,
+                    Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant).padding(12.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                IconButton(onClick = { copy(context, command) }) {
+                    Icon(painterResource(R.drawable.ic_copy), stringResource(R.string.copy))
+                }
             }
         }
     }
@@ -387,13 +394,14 @@ private fun LazyListScope.summary(
     item {
         val context = LocalContext.current
         var ask by remember { mutableStateOf(false) }
+        val (sinceMs, spent) = Calc.sinceUnplug(stats, level, model.battery.charging, System.currentTimeMillis())
         Block(primary = true) {
             Title(R.string.since_unplug)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("$level%", style = MaterialTheme.typography.displayLarge, modifier = Modifier.weight(1f))
                 Column(horizontalAlignment = Alignment.End) {
-                    Text(duration(context, stats.onBatteryMs), style = MaterialTheme.typography.titleLarge)
-                    Text(stringResource(R.string.used, stats.amountUpper, num(stats.dischargeMah, 0)))
+                    Text(duration(context, sinceMs), style = MaterialTheme.typography.titleLarge)
+                    Text(stringResource(R.string.used, Calc.spentText(spent, stats.dischargeMah), num(stats.dischargeMah, 0)))
                 }
             }
             Bar(level / 100.0, 10)
@@ -414,19 +422,21 @@ private fun LazyListScope.summary(
         }
     }
     item {
+        val capacity = stats.capacityMah ?: model.ratedMah.takeIf { it > 0 }?.toDouble()
         Row(Modifier.height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             ScreenCard(
-                R.string.screen_on, R.drawable.ic_smartphone, stats.screenOnMs, stats.amountScreenOn, stats.screenOnDischargeMah,
+                R.string.screen_on, R.drawable.ic_smartphone, stats.screenOnMs, stats.amountScreenOn, stats.screenOnDischargeMah, capacity,
                 Modifier.weight(1f).fillMaxHeight(),
             )
             ScreenCard(
-                R.string.screen_off, R.drawable.ic_dark_mode, stats.screenOffMs, stats.amountScreenOff, stats.screenOffDischargeMah,
+                R.string.screen_off, R.drawable.ic_dark_mode, stats.screenOffMs, stats.amountScreenOff, stats.screenOffDischargeMah, capacity,
                 Modifier.weight(1f).fillMaxHeight(),
             )
         }
     }
     item {
         val context = LocalContext.current
+        val capacity = stats.capacityMah ?: model.ratedMah.takeIf { it > 0 }?.toDouble()
         Block {
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 Box(
@@ -441,9 +451,9 @@ private fun LazyListScope.summary(
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Title(R.string.forecast_title)
-                    Forecast(Calc.forecastHours(level, stats), R.string.forecast, R.string.forecast_sub)
+                    Forecast(Calc.forecastHours(level, stats, capacity), R.string.forecast, R.string.forecast_sub)
                     HorizontalDivider()
-                    Forecast(Calc.overallHours(level, stats), R.string.forecast_all, R.string.forecast_all_sub)
+                    Forecast(Calc.overallHours(level, stats, capacity), R.string.forecast_all, R.string.forecast_all_sub)
                 }
             }
         }
@@ -480,9 +490,12 @@ private fun Forecast(hours: Double?, value: Int, caption: Int) {
 }
 
 @Composable
-private fun ScreenCard(title: Int, icon: Int, ms: Long, percent: Int, mah: Double, modifier: Modifier) {
+private fun ScreenCard(
+    title: Int, icon: Int, ms: Long, percent: Int, mah: Double, capacityMah: Double?, modifier: Modifier,
+) {
     val context = LocalContext.current
     val rate = Calc.rate(percent, mah, ms)
+    val perHour = Calc.perHour(mah, percent.toDouble(), ms, capacityMah)
     Block(modifier, padding = 14.dp) {
         // Icon above the label: the label keeps the theme style and stays on one line.
         Icon(painterResource(icon), null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -493,9 +506,9 @@ private fun ScreenCard(title: Int, icon: Int, ms: Long, percent: Int, mah: Doubl
             maxLines = 2,
         )
         Text(duration(context, ms), style = MaterialTheme.typography.titleLarge)
-        Text(stringResource(R.string.pct_mah, percent, num(mah, 0)))
-        if (rate != null) Text(
-            stringResource(R.string.rate, num(rate.percentPerHour), num(rate.milliAmps, 0)),
+        Text(stringResource(R.string.pct_mah, Calc.spentText(percent, mah), num(mah, 0)))
+        if (rate != null && perHour != null) Text(
+            stringResource(R.string.rate, Calc.rateText(perHour), num(rate.milliAmps, 0)),
             color = MaterialTheme.colorScheme.primary,
         )
     }
@@ -503,8 +516,8 @@ private fun ScreenCard(title: Int, icon: Int, ms: Long, percent: Int, mah: Doubl
 
 @Composable
 private fun amount(mah: Double, unit: Units, stats: Stats): String {
-    val value = small(Calc.convert(mah, unit, stats))
-    return if (unit == Units.MAH) stringResource(R.string.mah_value, value) else "$value%"
+    val value = Calc.convert(mah, unit, stats)
+    return if (unit == Units.MAH) stringResource(R.string.mah_value, small(value)) else "${pct(value)}%"
 }
 
 @Composable
@@ -593,18 +606,22 @@ private fun LazyListScope.apps(
                     Units.MAH -> stringResource(
                         R.string.apps_since, startTime(context, stats.startClock), num(stats.dischargeMah, 0),
                     )
-                    Units.CHARGE -> stringResource(R.string.apps_since_pct, stats.amountUpper)
+                    Units.CHARGE -> stringResource(
+                        R.string.apps_since_pct,
+                        Calc.spentText(
+                            Calc.sinceUnplug(stats, model.battery.level, model.battery.charging, System.currentTimeMillis()).second,
+                            stats.dischargeMah,
+                        ),
+                    )
                     Units.SHARE -> stringResource(R.string.apps_since_share)
                 },
             )
             if (sort == AppSort.USAGE) {
                 Segments(Part.entries.map { it.title }, part.ordinal, Modifier.fillMaxWidth()) { onPart(Part.entries[it]) }
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-                    Segments(
-                        listOf(R.string.unit_mah, R.string.unit_charge, R.string.unit_share),
-                        model.unit.ordinal, Modifier,
-                    ) { model.chooseUnit(Units.entries[it]) }
-                }
+                Segments(
+                    listOf(R.string.unit_mah, R.string.unit_charge, R.string.unit_share),
+                    model.unit.ordinal, Modifier.fillMaxWidth(),
+                ) { model.chooseUnit(Units.entries[it]) }
             }
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 AppSort.entries.forEach {
@@ -641,14 +658,16 @@ private fun LazyListScope.apps(
 
 @Composable
 private fun Segments(labels: List<Int>, selected: Int, modifier: Modifier, onSelect: (Int) -> Unit) {
-    SingleChoiceSegmentedButtonRow(modifier) {
+    // The buttons share the given width; a label that does not fit goes to a second line.
+    SingleChoiceSegmentedButtonRow(modifier.height(IntrinsicSize.Min)) {
         labels.forEachIndexed { i, label ->
             SegmentedButton(
                 selected = i == selected,
                 onClick = { onSelect(i) },
                 shape = SegmentedButtonDefaults.itemShape(i, labels.size),
                 icon = {},
-            ) { Text(stringResource(label), maxLines = 1) }
+                modifier = Modifier.fillMaxHeight(),
+            ) { Text(stringResource(label), maxLines = 2, textAlign = TextAlign.Center) }
         }
     }
 }
@@ -839,7 +858,7 @@ private fun LazyListScope.systemDetail(stats: Stats, app: AppUsage) {
             kinds.forEach { (key, value) ->
                 Line(
                     COMPONENT_NAMES[key]?.let { stringResource(it) } ?: key,
-                    stringResource(R.string.sys_comp_value, small(value), num(value / total * 100, 0)),
+                    stringResource(R.string.sys_comp_value, small(value), pct(value / total * 100, 0)),
                 )
                 if (!app.noSplit) Text(
                     stringResource(R.string.sys_on_off, small(app.componentsOn[key] ?: 0.0), small(app.componentsOff[key] ?: 0.0)),
@@ -1051,6 +1070,8 @@ private fun SettingsScreen(model: MainViewModel, onBack: () -> Unit, onAccess: (
                 item {
                     Block(Modifier.clickable(onClick = onAccess)) { Title(R.string.access_settings) }
                 }
+                item { BackupBlock() }
+                item { AboutBlock() }
             }
         }
     }

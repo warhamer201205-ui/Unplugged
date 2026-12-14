@@ -108,6 +108,58 @@ class DrainTest {
         assertEquals(150.0, spend.getValue("b").mah, 1e-6)
     }
 
+    @Test fun screenStateComesFromTheSystemEvents() {
+        fun e(m: Long, uah: Long, on: Boolean) = TimelineEvent(m * 60_000, 80, uah, on, NET_WIFI)
+        // The service saw the screen off 12 minutes late and never saw the dark stretch at all.
+        val recorded = listOf(e(0, 1_000_000, true), e(30, 970_000, true), e(60, 940_000, true))
+        val usage = listOf(
+            UsageEvent(18 * 60_000L, Timeline.SCREEN_OFF, ""),
+            UsageEvent(40 * 60_000L, Timeline.SCREEN_ON, ""),
+        )
+        val rows = Timeline.byCondition(Timeline.withScreen(recorded, usage))
+        val on = rows.getValue(Condition(true, NET_WIFI))
+        val off = rows.getValue(Condition(false, NET_WIFI))
+        org.junit.Assert.assertEquals(38 * 60_000L, on.ms)
+        org.junit.Assert.assertEquals(22 * 60_000L, off.ms)
+        org.junit.Assert.assertEquals(60.0, on.mah + off.mah, 0.01)
+        org.junit.Assert.assertEquals(recorded, Timeline.withScreen(recorded, emptyList()))
+    }
+
+    @Test fun screenTimeByEvents() {
+        val usage = listOf(
+            UsageEvent(0, Timeline.SCREEN_ON, ""), UsageEvent(30 * 60_000L, Timeline.SCREEN_OFF, ""),
+            UsageEvent(40 * 60_000L, Timeline.SCREEN_ON, ""),
+        )
+        org.junit.Assert.assertEquals(40 * 60_000L to 10 * 60_000L, Timeline.screenTime(usage, 10 * 60_000L, 60 * 60_000L))
+    }
+
+    @Test fun mixedStretchIsSharedByCurrent() {
+        fun e(m: Long, uah: Long) = TimelineEvent(m * 60_000, 80, uah, true, NET_WIFI)
+        val usage = listOf(UsageEvent(30 * 60_000L, Timeline.SCREEN_OFF, ""))
+        val recorded = listOf(e(0, 1_000_000), e(60, 900_000))
+        val rows = Timeline.byCondition(Timeline.withScreen(recorded, usage, 400.0, 100.0))
+        org.junit.Assert.assertEquals(80.0, rows.getValue(Condition(true, NET_WIFI)).mah, 0.01)
+        org.junit.Assert.assertEquals(20.0, rows.getValue(Condition(false, NET_WIFI)).mah, 0.01)
+        org.junit.Assert.assertEquals(1, Timeline.mixed(recorded, usage))
+        // A measurement right after the change: the charge is the measured one.
+        val late = listOf(UsageEvent(60 * 60_000L - 5_000, Timeline.SCREEN_OFF, ""))
+        val measured = Timeline.byCondition(Timeline.withScreen(recorded, late, 400.0, 100.0))
+        org.junit.Assert.assertEquals(100.0, measured.getValue(Condition(true, NET_WIFI)).mah, 0.01)
+        org.junit.Assert.assertEquals(0.0, measured.getValue(Condition(false, NET_WIFI)).mah, 0.01)
+    }
+
+    @Test fun startReportSaysWhatBecomesOfTheSession() {
+        val stats = Stats(
+            startClock = "2026-12-13-18-02-59", onBatteryMs = 10, screenOnMs = 0, screenOffMs = 0, dischargeMah = 1.0,
+            screenOnDischargeMah = 0.0, screenOffDischargeMah = 0.0, amountUpper = 0, amountScreenOn = 0,
+            amountScreenOff = 0, capacityMah = null, computedDrainMah = 0.0, apps = emptyList(),
+        )
+        val state = SessionState(active = Active(SessionSnap(stats, 1, 80, null, 0)))
+        org.junit.Assert.assertTrue(startReport(state, stats).single().endsWith(": kept"))
+        org.junit.Assert.assertTrue("reset" in startReport(state, stats.copy(onBatteryMs = 5)).single())
+        org.junit.Assert.assertTrue(startReport(SessionState(), stats).single().startsWith("no session"))
+    }
+
     @Test fun foregroundIntervals() {
         val usage = listOf(
             UsageEvent(0, Timeline.RESUMED, "A"),

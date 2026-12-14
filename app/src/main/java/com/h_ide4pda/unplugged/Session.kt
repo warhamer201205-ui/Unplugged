@@ -110,17 +110,47 @@ data class SessionState(
         copy(active = Active(SessionSnap(raw, now, level, null, 0), now, level))
 
     /** The system reset its statistics: our snapshots no longer match. */
-    fun validFor(raw: Stats) = copy(
-        active = active?.takeIf { it.snap.stats.startClock == raw.startClock },
-        pending = pending?.takeIf { it.stats.startClock == raw.startClock },
-    )
+    fun validFor(raw: Stats) = check(raw).first
+
+    /**
+     * [validFor] with what was done, for the log. A kept snapshot takes over a shifted start clock,
+     * so that the shifts of several reboots do not add up.
+     */
+    fun check(raw: Stats): Pair<SessionState, List<String>> {
+        val logs = mutableListOf<String>()
+        fun keep(name: String, snap: SessionSnap): SessionSnap? {
+            resetReason(snap.stats, raw)?.let {
+                logs += "$name snapshot removed, the system statistics were reset: $it"
+                return null
+            }
+            // The same moment printed in another time zone is not a shift.
+            if (startEpoch(snap.stats) == startEpoch(raw)) return snap
+            logs += "$name snapshot kept, start clock shifted ${snap.stats.startClock} -> ${raw.startClock}"
+            return snap.copy(stats = snap.stats.copy(startClock = raw.startClock, startEpochMs = startEpoch(raw)))
+        }
+        val newActive = active?.let { a -> keep("active", a.snap)?.let { a.copy(snap = it) } }
+        val newPending = pending?.let { keep("pending", it) }
+        return copy(active = newActive, pending = newPending) to logs
+    }
 
     fun shown(raw: Stats): Stats {
         val a = active ?: return raw
         val at = a.startedAtMs ?: a.snap.atMs
         val level = a.startLevel ?: a.snap.level
-        return raw.minus(a.snap.stats).copy(startClock = clockString(at), startLevel = level)
+        return raw.minus(a.snap.stats).copy(startClock = clockString(at), startEpochMs = at, startLevel = level)
     }
+}
+
+/** One line per stored snapshot: what it says, what the system says and what becomes of it. */
+fun startReport(state: SessionState, raw: Stats): List<String> {
+    val system = "system startClock=${raw.startClock} (${startEpoch(raw)})"
+    fun line(name: String, snap: Stats) =
+        "$name snapshot startClock=${snap.startClock} (${startEpoch(snap)}), $system: " +
+            (resetReason(snap, raw)?.let { "reset, $it" } ?: "kept")
+    return listOfNotNull(
+        state.active?.let { line("active", it.snap.stats) },
+        state.pending?.let { line("pending", it.stats) },
+    ).ifEmpty { listOf("no session, $system") }
 }
 
 fun clockString(ms: Long): String = SimpleDateFormat("yyyy-MM-dd-HH-mm-ss", Locale.US).format(Date(ms))
@@ -192,6 +222,7 @@ fun Stats.minus(s: Stats): Stats {
 object StatsJson {
     fun toJson(s: Stats) = JSONObject().apply {
         put("startClock", s.startClock)
+        putOpt("startEpoch", s.startEpochMs)
         put("onBatteryMs", s.onBatteryMs)
         put("screenOnMs", s.screenOnMs)
         put("screenOffMs", s.screenOffMs)
@@ -257,6 +288,8 @@ object StatsJson {
         val array = o.getJSONArray("apps")
         return Stats(
             startClock = o.getString("startClock"),
+            // Stored by an earlier version as local time only: converted in the current zone.
+            startEpochMs = if (o.has("startEpoch")) o.getLong("startEpoch") else clockMs(o.getString("startClock")),
             onBatteryMs = o.getLong("onBatteryMs"),
             screenOnMs = o.getLong("screenOnMs"),
             screenOffMs = o.getLong("screenOffMs"),
@@ -381,28 +414,52 @@ object StatsJson {
 object SessionStore {
     private var cache: SessionState? = null
 
+    /** Set when the app or the service starts: the next validation says what it saw, once. */
+    @Volatile
+    var reportStart: String? = null
+
+    /** Drops or updates the snapshots against fresh system statistics; logged once it is stored. */
+    fun validate(context: Context, raw: Stats) {
+        var logs = emptyList<String>()
+        var wanted: SessionState? = null
+        reportStart?.let { who ->
+            reportStart = null
+            startReport(get(context), raw).forEach { android.util.Log.i("Unplugged", "$who: $it") }
+        }
+        val after = edit(context) { state -> state.check(raw).also { wanted = it.first; logs = it.second }.first }
+        if (after == wanted) logs.forEach { android.util.Log.i("Unplugged", it) }
+    }
+
     private fun file(context: Context) = AtomicFile(File(context.filesDir, "session.json"))
 
     @Synchronized
     fun get(context: Context): SessionState = cache ?: runCatching {
-        StatsJson.stateFromJson(JSONObject(String(file(context).readFully())))
+        val text = String(file(context).readFully())
+        val state = StatsJson.stateFromJson(JSONObject(text))
+        if ((state.active != null || state.pending != null) && "\"startEpoch\"" !in text) write(context, state)
+        state
     }.getOrDefault(SessionState()).also { cache = it }
+
+    private fun write(context: Context, state: SessionState): Boolean {
+        val target = file(context)
+        val stream = target.startWrite()
+        return try {
+            stream.write(StatsJson.stateToJson(state).toString().toByteArray())
+            target.finishWrite(stream)
+            true
+        } catch (e: Exception) {
+            target.failWrite(stream)
+            runCatching { android.util.Log.w("Unplugged", "session.json was not written: ${e.javaClass.simpleName} ${e.message}") }
+            false
+        }
+    }
 
     @Synchronized
     fun edit(context: Context, change: (SessionState) -> SessionState): SessionState {
         val old = get(context)
         val new = change(old)
         if (new == old) return old
-        val target = file(context)
-        val stream = target.startWrite()
-        try {
-            stream.write(StatsJson.stateToJson(new).toString().toByteArray())
-            target.finishWrite(stream)
-        } catch (e: Exception) {
-            target.failWrite(stream)
-            runCatching { android.util.Log.w("Unplugged", "session.json was not written: ${e.javaClass.simpleName} ${e.message}") }
-            return old
-        }
+        if (!write(context, new)) return old
         cache = new
         AppSettings.bumpSession(context)
         return new

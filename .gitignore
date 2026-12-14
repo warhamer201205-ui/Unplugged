@@ -7,3 +7,7 @@ local.properties
 *.iml
 fixtures/
 *.apk
+*.jks
+*.keystore
+sign-release.ps1
+keystore.properties

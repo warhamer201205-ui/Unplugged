@@ -21,10 +21,24 @@ android {
         versionCode = versionProps.getProperty("versionCode").trim().toInt()
         versionName = versionProps.getProperty("versionName").trim()
     }
+    // The same release key and the same variables as GameCourier; the key is never in the repository.
+    val releaseStore = System.getenv("GAMECOURIER_KS")?.takeIf { it.isNotEmpty() }
+    signingConfigs {
+        if (releaseStore != null) create("release") {
+            storeFile = file(releaseStore)
+            storePassword = System.getenv("GAMECOURIER_KS_PASS")
+            keyAlias = System.getenv("GAMECOURIER_KS_ALIAS")?.takeIf { it.isNotEmpty() } ?: "gamecourier"
+            keyPassword = System.getenv("GAMECOURIER_KEY_PASS")?.takeIf { it.isNotEmpty() } ?: storePassword
+        }
+    }
     buildTypes {
-        // Only debug builds are used. R8 stays off everywhere.
+        // R8 stays off everywhere. Without the key the release APK is left unsigned.
         debug { isMinifyEnabled = false; isShrinkResources = false }
-        release { isMinifyEnabled = false; isShrinkResources = false }
+        release {
+            isMinifyEnabled = false
+            isShrinkResources = false
+            signingConfig = signingConfigs.findByName("release")
+        }
     }
     buildFeatures { compose = true }
     compileOptions {

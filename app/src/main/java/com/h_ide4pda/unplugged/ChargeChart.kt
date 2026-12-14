@@ -38,7 +38,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -115,19 +114,7 @@ fun ColumnScope.CompactChart(data: ChartData, onExpand: () -> Unit) {
         }
     }
     if (data.points.isEmpty()) return
-    // Keeps its place when hidden, so the graphs do not move under the finger.
-    Plaque(Modifier.alpha(if (index >= 0) 1f else 0f)) {
-        val p = data.points[index.coerceAtLeast(0)]
-        Text(
-            stringResource(R.string.chart_plaque_head, clock(LocalContext.current, p.t), p.level),
-            style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
-        )
-        Text(
-            stringResource(R.string.chart_plaque_sub, num(p.watts, 0), num(p.tempC), screenWord(p)),
-            style = MaterialTheme.typography.bodySmall,
-        )
-    }
-    Graphs(data, COMPACT, false, index, { selected = it })
+    Graphs(data, COMPACT, false, index, { selected = it }, { selected = null })
     val colors = ChartColors.current()
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Box(Modifier.width(16.dp).height(8.dp).background(colors.screen, RoundedCornerShape(4.dp)))
@@ -204,14 +191,20 @@ private fun screenWord(p: ChartPoint) =
     stringResource(if (p.screen >= 0.5) R.string.chart_screen_yes else R.string.chart_screen_no)
 
 @Composable
-private fun SeriesHeader(color: Color, title: Int, value: String) {
+private fun SeriesHeader(color: Color, title: Int, value: String, touched: String? = null) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(Modifier.width(16.dp).height(3.dp).background(color))
-        Text(stringResource(title), Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, maxLines = 1)
-        Text(
-            value, style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
-        )
+        // The values under the finger take the whole row, title included; the height stays the same.
+        if (touched != null) Text(
+            touched, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        ) else {
+            Text(stringResource(title), Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, maxLines = 1)
+            Text(
+                value, style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+            )
+        }
     }
 }
 
@@ -219,6 +212,7 @@ private fun SeriesHeader(color: Color, title: Int, value: String) {
 @Composable
 private fun ColumnScope.Graphs(
     data: ChartData, g: Geometry, expanded: Boolean, index: Int, onSelect: (Long) -> Unit,
+    onRelease: () -> Unit = {},
 ) {
     val colors = ChartColors.current()
     val onSurface = MaterialTheme.colorScheme.onSurface
@@ -229,6 +223,7 @@ private fun ColumnScope.Graphs(
     val measurer = rememberTextMeasurer()
     val context = LocalContext.current
     val latest by rememberUpdatedState(data)
+    val release by rememberUpdatedState(onRelease)
     val points = data.points
     val marker = points.getOrNull(index)
     val top = ChartScale.powerTop(maxOf(data.peakW, points.maxOf { it.watts }))
@@ -244,13 +239,15 @@ private fun ColumnScope.Graphs(
         return left + (t - data.startT).toFloat() / data.span * (size.width - g.end.toPx() - left)
     }
 
+    fun DrawScope.labelPad() = measurer.measure("0", label).size.height / 2f
+
     fun DrawScope.axisText(measurer: TextMeasurer, value: String, right: Float, cy: Float) {
         val layout = measurer.measure(value, label)
         val y = (cy - layout.size.height / 2f).coerceIn(0f, (size.height - layout.size.height).coerceAtLeast(0f))
         drawText(layout, topLeft = Offset((right - layout.size.width).coerceAtLeast(0f), y))
     }
 
-    fun DrawScope.series(color: Color, fill: Color?, y: (ChartPoint) -> Float) {
+    fun DrawScope.series(color: Color, fill: Color?, base: Float, y: (ChartPoint) -> Float) {
         runs.forEach { run ->
             val path = Path()
             run.forEachIndexed { i, p ->
@@ -259,8 +256,8 @@ private fun ColumnScope.Graphs(
             if (fill != null) {
                 val area = Path().apply {
                     addPath(path)
-                    lineTo(x(run.last().t), size.height)
-                    lineTo(x(run.first().t), size.height)
+                    lineTo(x(run.last().t), base)
+                    lineTo(x(run.first().t), base)
                     close()
                 }
                 drawPath(area, fill)
@@ -293,6 +290,8 @@ private fun ColumnScope.Graphs(
                     it.consume()
                 }
             }
+            // The finger is up, or the page took the gesture to scroll.
+            release()
         }
     }
 
@@ -304,29 +303,35 @@ private fun ColumnScope.Graphs(
             colors.power, R.string.legend_power,
             data.nowW?.let { stringResource(R.string.chart_now_peak, num(it, 0), num(data.peakW, 0)) }
                 .takeIf { !expanded } ?: stringResource(R.string.chart_avg_peak, num(data.avgW, 0), num(data.peakW, 0)),
+            marker?.takeIf { !expanded }?.let {
+                stringResource(
+                    R.string.chart_plaque_line,
+                    clock(context, it.t), num(it.watts, 0), num(it.tempC), it.level, screenWord(it),
+                )
+            },
         )
-        Canvas((if (expanded) Modifier.weight(5f) else Modifier.height(104.dp)).fillMaxWidth()) {
-            fun y(w: Double) = size.height - (w / top).toFloat() * size.height
+        Canvas((if (expanded) Modifier.weight(5f) else Modifier.height(120.dp)).fillMaxWidth()) {
+            fun y(w: Double) = ChartScale.y(w, 0.0, top.toDouble(), size.height, labelPad())
             val step = ChartScale.powerLabelStep(top, expanded)
             for (w in 0..top step 10) {
                 drawLine(grid, Offset(g.margin.toPx(), y(w.toDouble())), Offset(size.width - g.end.toPx(), y(w.toDouble())), 1.dp.toPx())
-                if (w % step == 0) axisText(measurer, "$w W", g.margin.toPx() - 6.dp.toPx(), y(w.toDouble()))
+                if (w in ChartScale.labels(0, top, step)) axisText(measurer, "$w W", g.margin.toPx() - 6.dp.toPx(), y(w.toDouble()))
             }
-            series(colors.power, colors.powerFill) { y(it.watts) }
+            series(colors.power, colors.powerFill, y(0.0)) { y(it.watts) }
         }
         SeriesHeader(
             colors.temperature, R.string.legend_temp,
             if (expanded) stringResource(R.string.chart_temp_from_max, num(points.first().tempC), num(data.maxC))
             else stringResource(R.string.chart_temp_max, num(data.maxC)),
         )
-        Canvas((if (expanded) Modifier.weight(3f) else Modifier.height(56.dp)).fillMaxWidth()) {
-            fun y(c: Double) = size.height - ((c - low) / (high - low)).toFloat() * size.height
+        Canvas((if (expanded) Modifier.weight(3f) else Modifier.height(72.dp)).fillMaxWidth()) {
+            fun y(c: Double) = ChartScale.y(c, low.toDouble(), high.toDouble(), size.height, labelPad())
             val step = ChartScale.tempLabelStep(low, high)
             for (c in low..high step 2) {
                 drawLine(grid, Offset(g.margin.toPx(), y(c.toDouble())), Offset(size.width - g.end.toPx(), y(c.toDouble())), 1.dp.toPx())
-                if ((c - low) % step == 0) axisText(measurer, "$c°", g.margin.toPx() - 6.dp.toPx(), y(c.toDouble()))
+                if (c in ChartScale.labels(low, high, step)) axisText(measurer, "$c°", g.margin.toPx() - 6.dp.toPx(), y(c.toDouble()))
             }
-            series(colors.temperature, null) { y(it.tempC) }
+            series(colors.temperature, null, y(low.toDouble())) { y(it.tempC) }
         }
         val screenLabel = stringResource(R.string.chart_screen)
         Canvas(Modifier.fillMaxWidth().height(if (expanded) 12.dp else 10.dp)) {

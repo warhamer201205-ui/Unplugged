@@ -126,6 +126,9 @@ class NotificationService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        alive = true
+        Log.i(TAG, "service started")
+        SessionStore.reportStart = "service"
         power = getSystemService(PowerManager::class.java)
         manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
@@ -185,6 +188,9 @@ class NotificationService : Service() {
         AppSettings.unregisterListener(this, prefsListener)
         handler.removeCallbacksAndMessages(null)
         thread.quitSafely()
+        // An import replaces the files next, so nothing may still be writing them.
+        runCatching { thread.join(2_000) }
+        alive = false
         super.onDestroy()
     }
 
@@ -250,7 +256,7 @@ class NotificationService : Service() {
                 readAt = SystemClock.elapsedRealtime()
                 result.onSuccess {
                     stats = it
-                    SessionStore.edit(this) { state -> state.validFor(it) }
+                    SessionStore.validate(this, it)
                     failed = false
                     baseScreenMs = it.screenOnMs
                     screenSince = if (power.isInteractive) readAt else null
@@ -276,13 +282,17 @@ class NotificationService : Service() {
                 val session = SessionStore.get(this)
                 val shown = session.shown(s)
                 val screenMs = session.shown(s.copy(screenOnMs = baseScreenMs + (screenSince?.let { now - it } ?: 0L))).screenOnMs
-                val hours = Calc.forecastHours(battery.level, shown)
+                val hours = Calc.forecastHours(battery.level, shown, shown.capacityMah ?: capacityFor(this, null))
                 val rate = Calc.rate(shown.amountScreenOn, shown.screenOnDischargeMah, shown.screenOnMs)
-                val text = if (hours == null || rate == null) getString(R.string.notif_text_no_data)
+                val perHour = Calc.perHour(
+                    shown.screenOnDischargeMah, shown.amountScreenOn.toDouble(), shown.screenOnMs,
+                    shown.capacityMah ?: capacityFor(this, null),
+                )
+                val text = if (hours == null || rate == null || perHour == null) getString(R.string.notif_text_no_data)
                 else getString(
                     R.string.notif_text,
                     duration(this, (hours * 3_600_000).toLong()),
-                    num(rate.percentPerHour),
+                    Calc.rateText(perHour),
                 )
                 val icon = when (style) {
                     StatusIcon.STATIC -> static
@@ -494,6 +504,15 @@ class NotificationService : Service() {
         private const val CHARGE_SCREEN_OFF_MS = 30_000L
         private const val SESSION_CHANNEL = "session"
         const val QUESTION_ID = 2
+
+        /** True between onCreate and the end of onDestroy. */
+        @Volatile
+        var alive = false
+            private set
+
+        fun pause(context: Context) {
+            context.stopService(Intent(context.applicationContext, NotificationService::class.java))
+        }
 
         /** Starts or stops the service according to the settings and the access state. */
         fun sync(context: Context) {

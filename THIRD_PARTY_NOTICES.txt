@@ -1,0 +1,7 @@
+Unplugged includes these libraries, all under the Apache License 2.0
+(https://www.apache.org/licenses/LICENSE-2.0):
+
+- AndroidX: Core, Activity, Lifecycle, WorkManager, Compose (UI, Material 3, Material Icons Core)
+  Copyright The Android Open Source Project
+- Kotlin standard library and kotlinx.coroutines
+  Copyright JetBrains s.r.o. and contributors

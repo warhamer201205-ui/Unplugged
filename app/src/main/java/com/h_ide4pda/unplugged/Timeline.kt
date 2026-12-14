@@ -55,14 +55,16 @@ data class UsageEvent(val t: Long, val type: Int, val pkg: String)
 
 object Timeline {
     const val KEEP_MS = 7 * 24 * 3_600_000L
-    const val MIN_ROW_MS = 15 * 60_000L
+    const val MIN_ROW_MS = 60_000L
     /** Apps already open when the session started are found by looking this far back. */
     const val LOOKBACK_MS = 6 * 3_600_000L
     const val RESUMED = 1
     const val PAUSED = 2
+    /** SCREEN_INTERACTIVE and SCREEN_NON_INTERACTIVE. */
+    const val SCREEN_ON = 15
     const val SCREEN_OFF = 16
     const val SHUTDOWN = 26
-    val USAGE_TYPES = setOf(RESUMED, PAUSED, SCREEN_OFF, SHUTDOWN)
+    val USAGE_TYPES = setOf(RESUMED, PAUSED, SCREEN_ON, SCREEN_OFF, SHUTDOWN)
 
     /** Minutes between the axis labels, so that at most [maxLabels] fit; steps over a day are whole days. */
     fun axisStepMin(spanMs: Long, maxLabels: Int): Int {
@@ -126,6 +128,88 @@ object Timeline {
         return out
     }
 
+    /** Time with the screen on and off by the system's events, from the first known state on. */
+    fun screenTime(usage: List<UsageEvent>, from: Long, to: Long): Pair<Long, Long> {
+        var on = 0L
+        var off = 0L
+        var state: Boolean? = null
+        var since = from
+        fun add(until: Long) {
+            val ms = (minOf(until, to) - since).coerceAtLeast(0)
+            if (state == true) on += ms else if (state == false) off += ms
+            since = maxOf(since, minOf(until, to))
+        }
+        usage.filter { it.type == SCREEN_ON || it.type == SCREEN_OFF }.sortedBy { it.t }.forEach {
+            add(it.t)
+            state = it.type == SCREEN_ON
+        }
+        add(to)
+        return on to off
+    }
+
+    /** A measured event this close to a screen change gives the charge at the change. */
+    const val MEASURED_MS = 10_000L
+
+    /** Stretches in which the screen changed state. */
+    fun mixed(events: List<TimelineEvent>, usage: List<UsageEvent>): Int {
+        val split = withScreen(events, usage).map { it.t }.toSet() - events.map { it.t }.toSet()
+        return intervals(events).count { (a, b) -> split.any { it > a.t && it < b.t } }
+    }
+
+    /**
+     * The screen state taken from the system's screen events. Our own events come late when the process
+     * is frozen with the screen off, so the dark stretches got lost. A stretch is split where the screen
+     * changed. Its drain is shared by time × [onMa] or [offMa], the session's average current in each
+     * state; a change next to a measured event takes that event's charge. Before the first system event
+     * our own state stays.
+     */
+    fun withScreen(
+        events: List<TimelineEvent>, usage: List<UsageEvent>, onMa: Double = 1.0, offMa: Double = 1.0,
+    ): List<TimelineEvent> {
+        val screen = usage.filter { it.type == SCREEN_ON || it.type == SCREEN_OFF }.sortedBy { it.t }
+        if (screen.isEmpty()) return events
+        var next = 0
+        var on: Boolean? = null
+        fun advance(t: Long) {
+            while (next < screen.size && screen[next].t <= t) on = screen[next++].type == SCREEN_ON
+        }
+        val out = ArrayList<TimelineEvent>()
+        events.forEachIndexed { i, a ->
+            advance(a.t)
+            val first = a.copy(screenOn = on ?: a.screenOn)
+            out += first
+            val b = events.getOrNull(i + 1) ?: return@forEachIndexed
+            val pieces = mutableListOf(first.t to first.screenOn)
+            while (next < screen.size && screen[next].t < b.t) {
+                val t = screen[next].t
+                advance(t)
+                pieces += t to (on == true)
+            }
+            fun weight(k: Int): Double {
+                val end = pieces.getOrNull(k + 1)?.first ?: b.t
+                return (end - pieces[k].first) * (if (pieces[k].second) onMa else offMa)
+            }
+            val total = pieces.indices.sumOf(::weight)
+            var done = 0.0
+            for (k in 1 until pieces.size) {
+                done += weight(k - 1)
+                val (t, state) = pieces[k]
+                val share = when {
+                    t - a.t <= MEASURED_MS -> 0.0
+                    b.t - t <= MEASURED_MS -> 1.0
+                    total > 0 -> done / total
+                    else -> (t - a.t).toDouble() / (b.t - a.t)
+                }
+                val counter = if (a.counterUah > 0 && b.counterUah > 0) {
+                    a.counterUah + ((b.counterUah - a.counterUah) * share).toLong()
+                } else a.counterUah
+                val level = Math.round(a.level + (b.level - a.level) * share).toInt()
+                out += a.copy(t = t, counterUah = counter, level = level, screenOn = state)
+            }
+        }
+        return out
+    }
+
     /** Time each app was in front, from ACTIVITY_RESUMED / PAUSED; screen off and shutdown end it. */
     fun foreground(events: List<UsageEvent>, from: Long, to: Long): Map<String, List<Pair<Long, Long>>> {
         val out = LinkedHashMap<String, MutableList<Pair<Long, Long>>>()
@@ -146,7 +230,7 @@ object Timeline {
                     since = e.t
                 }
                 PAUSED -> if (e.pkg == app) close(e.t)
-                else -> close(e.t)
+                SCREEN_OFF, SHUTDOWN -> close(e.t)
             }
         }
         close(to)
