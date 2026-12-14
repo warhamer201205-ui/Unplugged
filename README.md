@@ -10,9 +10,17 @@ Where did the battery go since you unplugged the phone, and what happens while i
 **[⬇ Download the latest APK](https://github.com/H-IDE4PDA/Unplugged/releases/latest)** · Android 12+ ·
 package `com.h_ide4pda.unplugged` · GPL-3.0 · made for the 4PDA forum by H_IDE
 
-| Summary | Apps | Charging |
+| Summary | Apps | Where the charge went |
 |---|---|---|
-| ![screenshot placeholder](docs/screenshots/summary.svg) | ![screenshot placeholder](docs/screenshots/apps.svg) | ![screenshot placeholder](docs/screenshots/charging.svg) |
+| ![Summary](docs/screenshots/summary.jpg) | ![Apps](docs/screenshots/apps.jpg) | ![Where the charge went](docs/screenshots/timeline.jpg) |
+| **App details** | **Battery** | **Charging** |
+| ![App details](docs/screenshots/app-details.jpg) | ![Battery](docs/screenshots/battery.jpg) | ![Charging](docs/screenshots/charging.jpg) |
+| **Settings** | **Access** | |
+| ![Settings](docs/screenshots/settings.jpg) | ![Access](docs/screenshots/access.jpg) | |
+
+![Charge chart, full screen](docs/screenshots/chart-expanded.jpg)
+
+![Notification](docs/screenshots/notification.jpg)
 
 ## English
 
