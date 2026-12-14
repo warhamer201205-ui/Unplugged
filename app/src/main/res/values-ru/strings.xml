@@ -248,4 +248,24 @@
     <string name="drain_day">Сутки</string>
     <string name="drain_week">7 дней</string>
     <string name="drain_spend_short">%1$s · %2$s мА·ч</string>
+    <string name="act_radio">Мобильный интернет активен</string>
+    <string name="act_wake">Не давало телефону уснуть</string>
+    <string name="act_bt">Сканировало Bluetooth</string>
+    <string name="act_bt_value">%1$s, в фоне %2$s</string>
+    <string name="act_gps">GPS</string>
+    <string name="act_alarms">Будило телефон</string>
+    <string name="act_alarms_value">%1$d раз</string>
+    <string name="act_note">Время, а не мА·ч. Система не оценивает расход модема — смотрите на время. У разных приложений время может пересекаться.</string>
+    <plurals name="act_times">
+        <item quantity="one">%d раз</item>
+        <item quantity="few">%d раза</item>
+        <item quantity="many">%d раз</item>
+        <item quantity="other">%d раза</item>
+    </plurals>
+    <string name="sort_usage">По расходу</string>
+    <string name="sort_radio">Мобильный интернет</string>
+    <string name="sort_wake">Не давало уснуть</string>
+    <string name="sort_bt">Bluetooth</string>
+    <string name="sort_empty">Нет приложений с такой активностью</string>
+    <string name="drain_radio_top">Чаще всего будили мобильный интернет</string>
 </resources>

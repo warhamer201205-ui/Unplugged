@@ -6,6 +6,7 @@ import android.content.Context
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -60,7 +61,7 @@ private val CONDITIONS = listOf(false, true).flatMap { screen ->
 
 /** "Where the charge went": our own timeline of the shown session. */
 @Composable
-fun DrainScreen(model: MainViewModel, onBack: () -> Unit) {
+fun DrainScreen(model: MainViewModel, onApp: (Int) -> Unit, onBack: () -> Unit) {
     var period by rememberSaveable { mutableStateOf(DrainPeriod.SESSION) }
     LaunchedEffect(period) { model.loadDrain(period) }
     val report = model.drain
@@ -96,6 +97,7 @@ fun DrainScreen(model: MainViewModel, onBack: () -> Unit) {
                     Timeline.intervals(report.events).isEmpty() -> item { Block { Text(stringResource(R.string.drain_empty)) } }
                     else -> drain(report)
                 }
+                model.data?.let { radioCard(it.apps, onApp) }
             }
         }
     }
@@ -260,6 +262,37 @@ private fun LevelChart(events: List<TimelineEvent>) {
         ).forEach { (color, text) ->
             Box(Modifier.width(16.dp).height(8.dp).background(color, RoundedCornerShape(4.dp)))
             Text(stringResource(text), style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+/** The apps that kept the mobile network on the longest; the time comes from the system statistics. */
+private fun LazyListScope.radioCard(apps: List<AppRow>, onApp: (Int) -> Unit) {
+    val top = Activity.topRadio(apps, { it.usage })
+    if (top.isEmpty()) return
+    item {
+        val context = LocalContext.current
+        Block {
+            Title(R.string.drain_radio_top)
+            top.forEach { row ->
+                Row(
+                    Modifier.fillMaxWidth().clickable { onApp(row.usage.uid) },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    val icon = row.icon
+                    if (icon != null) Image(icon, null, Modifier.size(32.dp))
+                    else Icon(painterResource(R.drawable.ic_apps), null, Modifier.size(32.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Column(Modifier.weight(1f)) {
+                        Text(row.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            activityText(context, row.usage, AppSort.RADIO),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
         }
     }
 }

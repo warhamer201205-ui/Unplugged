@@ -11,6 +11,8 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -72,6 +74,7 @@ fun AppRoot(model: MainViewModel) {
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showDrain by rememberSaveable { mutableStateOf(false) }
     var part by rememberSaveable { mutableStateOf(Part.TOTAL) }
+    var sort by rememberSaveable { mutableStateOf(AppSort.USAGE) }
     var showStats by rememberSaveable { mutableStateOf(false) }
     val charging = model.battery.charging
     LaunchedEffect(charging) { if (!charging) showStats = false }
@@ -132,7 +135,7 @@ fun AppRoot(model: MainViewModel) {
 
     if (showDrain) {
         BackHandler { showDrain = false }
-        DrainScreen(model) { showDrain = false }
+        DrainScreen(model, onApp = { showDrain = false; tab = Tab.APPS; detail = it }) { showDrain = false }
         return
     }
 
@@ -224,7 +227,7 @@ fun AppRoot(model: MainViewModel) {
                 }
                 else -> Page(appsList) {
                     errorCard(model)
-                    apps(model, data, unallocatedRow(data.stats), part, { part = it }, { detail = it })
+                    apps(model, data, unallocatedRow(data.stats), part, { part = it }, sort, { sort = it }, { detail = it })
                 }
             }
         }
@@ -511,7 +514,10 @@ private fun AppIcon(row: AppRow) {
 }
 
 @Composable
-private fun AppItem(row: AppRow, mah: Double, fraction: Double?, unit: Units, stats: Stats, onClick: () -> Unit) {
+private fun AppItem(
+    row: AppRow, mah: Double, fraction: Double?, unit: Units, stats: Stats,
+    valueText: String? = null, sub: String? = null, onClick: () -> Unit,
+) {
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -521,11 +527,12 @@ private fun AppItem(row: AppRow, mah: Double, fraction: Double?, unit: Units, st
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(row.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(amount(mah, unit, stats))
+                Text(valueText ?: amount(mah, unit, stats))
             }
             if (fraction != null) Bar(fraction)
             Text(
-                if (row.usage.uid == UNALLOCATED_UID) stringResource(R.string.unallocated_sub)
+                if (sub != null) sub
+                else if (row.usage.uid == UNALLOCATED_UID) stringResource(R.string.unallocated_sub)
                 else if (row.usage.noSplit) stringResource(R.string.no_split)
                 else stringResource(
                     R.string.on_off,
@@ -539,12 +546,39 @@ private fun AppItem(row: AppRow, mah: Double, fraction: Double?, unit: Units, st
     }
 }
 
+private val SORT_NAMES = mapOf(
+    AppSort.USAGE to R.string.sort_usage, AppSort.RADIO to R.string.sort_radio,
+    AppSort.WAKE to R.string.sort_wake, AppSort.BLUETOOTH to R.string.sort_bt,
+)
+
+/** "1 h 15 min · 242 times" for the sort the list is in. */
+internal fun activityText(context: Context, app: AppUsage, sort: AppSort): String = when (sort) {
+    AppSort.RADIO -> listOfNotNull(
+        duration(context, app.radioMs ?: 0),
+        app.radioCount?.takeIf { it > 0 }?.let { timesText(context, it) },
+    ).joinToString(" · ")
+    AppSort.WAKE -> duration(context, app.wakelockMs ?: 0)
+    AppSort.BLUETOOTH -> btText(context, app) ?: ""
+    AppSort.USAGE -> ""
+}
+
+internal fun timesText(context: Context, n: Long): String =
+    context.resources.getQuantityString(R.plurals.act_times, n.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), n.toInt())
+
+internal fun btText(context: Context, app: AppUsage): String? {
+    val total = app.btScanMs?.takeIf { it > 0 } ?: return null
+    val bg = app.btScanBgMs?.takeIf { it > 0 } ?: return duration(context, total)
+    return context.getString(R.string.act_bt_value, duration(context, total), duration(context, bg))
+}
+
 private fun LazyListScope.apps(
     model: MainViewModel,
     data: Data,
     unallocated: AppRow,
     part: Part,
     onPart: (Part) -> Unit,
+    sort: AppSort,
+    onSort: (AppSort) -> Unit,
     onApp: (Int) -> Unit,
 ) {
     val stats = data.stats
@@ -560,14 +594,38 @@ private fun LazyListScope.apps(
                     Units.SHARE -> stringResource(R.string.apps_since_share)
                 },
             )
-            Segments(Part.entries.map { it.title }, part.ordinal, Modifier.fillMaxWidth()) { onPart(Part.entries[it]) }
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-                Segments(
-                    listOf(R.string.unit_mah, R.string.unit_charge, R.string.unit_share),
-                    model.unit.ordinal, Modifier,
-                ) { model.chooseUnit(Units.entries[it]) }
+            if (sort == AppSort.USAGE) {
+                Segments(Part.entries.map { it.title }, part.ordinal, Modifier.fillMaxWidth()) { onPart(Part.entries[it]) }
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                    Segments(
+                        listOf(R.string.unit_mah, R.string.unit_charge, R.string.unit_share),
+                        model.unit.ordinal, Modifier,
+                    ) { model.chooseUnit(Units.entries[it]) }
+                }
+            }
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AppSort.entries.forEach {
+                    FilterChip(
+                        selected = sort == it,
+                        onClick = { onSort(it) },
+                        label = { Text(stringResource(SORT_NAMES.getValue(it)), maxLines = 1) },
+                    )
+                }
             }
         }
+    }
+    if (sort != AppSort.USAGE) {
+        val rows = Activity.sorted(data.apps, sort) { it.usage }
+        if (rows.isEmpty()) item { Text(stringResource(R.string.sort_empty)) }
+        val top = rows.firstOrNull()?.let { Activity.value(it.usage, sort) } ?: 0L
+        items(rows, key = { it.usage.uid }) {
+            val ms = Activity.value(it.usage, sort)
+            val text = activityText(LocalContext.current, it.usage, sort)
+            AppItem(it, 0.0, if (top > 0) ms.toDouble() / top else 0.0, model.unit, stats, valueText = "", sub = text) {
+                onApp(it.usage.uid)
+            }
+        }
+        return
     }
     val sorted = (data.apps + unallocated).filter { it.usage.value(part) > 0 }
         .sortedByDescending { it.usage.value(part) }
@@ -684,20 +742,45 @@ private fun LazyListScope.detail(model: MainViewModel, stats: Stats, row: AppRow
         fun traffic(rx: Long?, tx: Long?) =
             if ((rx ?: 0) + (tx ?: 0) > 0) "${bytes(context, rx ?: 0)} ↓ · ${bytes(context, tx ?: 0)} ↑" else null
         val radio = time(app.radioMs)?.let { text ->
-            app.radioPercent?.let { context.getString(R.string.a_radio_value, text, num(it, 0)) } ?: text
+            listOfNotNull(text, app.radioCount?.takeIf { it > 0 }?.let { timesText(context, it) }).joinToString(" · ")
         }
+        val gps = time(app.gpsMs)
+        val alarms = app.alarmWakeups?.takeIf { it > 0 }?.let { context.getString(R.string.act_alarms_value, it.toInt()) }
+        val newLines = listOf(
+            R.string.act_radio to radio,
+            R.string.act_wake to time(app.wakelockMs),
+            R.string.act_bt to btText(context, app),
+            R.string.act_gps to gps,
+            R.string.act_alarms to alarms,
+        ).filter { it.second != null }
         val lines = listOf(
             R.string.a_fg to time(app.fgMs),
             R.string.a_fgs to time(app.fgsMs),
             R.string.a_bg to time(app.bgMs),
-            R.string.a_radio to radio,
             R.string.a_wakeups to app.wakeups?.takeIf { it > 0 }?.toString(),
             R.string.a_mobile_data to traffic(app.mobileRx, app.mobileTx),
             R.string.a_wifi to traffic(app.wifiRx, app.wifiTx),
         ).filter { it.second != null }
-        if (lines.isNotEmpty()) Block {
+        if (lines.isNotEmpty() || newLines.isNotEmpty()) Block {
             Title(R.string.activity)
+            newLines.forEach { (label, value) ->
+                Line(stringResource(label), value.orEmpty())
+                if (label == R.string.act_wake) Activity.topWakelocks(app).forEach { (name, ms) ->
+                    Text(
+                        "$name · ${duration(context, ms)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
             lines.forEach { (label, value) -> Line(stringResource(label), value.orEmpty()) }
+            if (newLines.isNotEmpty()) Text(
+                stringResource(R.string.act_note),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

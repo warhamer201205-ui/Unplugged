@@ -246,4 +246,22 @@
     <string name="drain_day">Day</string>
     <string name="drain_week">7 days</string>
     <string name="drain_spend_short">%1$s · %2$s mAh</string>
+    <string name="act_radio">Mobile data active</string>
+    <string name="act_wake">Kept the phone awake</string>
+    <string name="act_bt">Scanned Bluetooth</string>
+    <string name="act_bt_value">%1$s, %2$s in background</string>
+    <string name="act_gps">GPS</string>
+    <string name="act_alarms">Woke the phone</string>
+    <string name="act_alarms_value">%1$d times</string>
+    <string name="act_note">Time, not mAh. The system does not estimate modem drain — look at the time. Time may overlap between apps.</string>
+    <plurals name="act_times">
+        <item quantity="one">%d time</item>
+        <item quantity="other">%d times</item>
+    </plurals>
+    <string name="sort_usage">By drain</string>
+    <string name="sort_radio">Mobile data</string>
+    <string name="sort_wake">Kept awake</string>
+    <string name="sort_bt">Bluetooth</string>
+    <string name="sort_empty">No apps with this activity</string>
+    <string name="drain_radio_top">Most mobile data wakeups</string>
 </resources>

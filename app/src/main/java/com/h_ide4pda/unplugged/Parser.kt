@@ -22,6 +22,17 @@ data class AppUsage(
     val radioMs: Long? = null,
     val radioPercent: Double? = null,
     val wakeups: Long? = null,
+    /** Times the mobile radio was switched on ("Mobile radio active: … 242x"). */
+    val radioCount: Long? = null,
+    /** Bluetooth scan, total and in background, from "Bluetooth Scan (… realtime)". */
+    val btScanMs: Long? = null,
+    val btScanBgMs: Long? = null,
+    val gpsMs: Long? = null,
+    /** Sum of partial wake locks and the longest ones by name. */
+    val wakelockMs: Long? = null,
+    val wakelockTop: Map<String, Long> = emptyMap(),
+    /** "Wakeup alarm" count: how often the app's alarms woke the phone. */
+    val alarmWakeups: Long? = null,
     /** dumpsys gave no screen on/off lines for this app; only the screen component counts as "on". */
     val noSplit: Boolean = false,
     /** Components from the "(on battery, screen on)" and "screen off/doze" lines. */
@@ -69,6 +80,10 @@ object Parser {
     private val CAPACITY = Regex("""Capacity: (\d+(?:\.\d+)?), Computed drain: (\d+(?:\.\d+)?)""")
     private val GLOBAL_LINE = Regex("""^([A-Za-z_]+): (\d+(?:\.\d+)?(?:[Ee]-?\d+)?) apps: (\d+(?:\.\d+)?(?:[Ee]-?\d+)?)""")
     private val PERCENT = Regex("""\((\d+(?:[.,]\d+)?)%\)""")
+    private val WAKE_LOCK = Regex("""^Wake lock (.+?): ((?:\d+(?:ms|d|h|m|s)\s*)+)partial \(""")
+    private val WAKE_ALARM = Regex("""^Wakeup alarm .*: (\d+) times?$""")
+    private val RADIO_COUNT = Regex("""\)\s*(\d+)x\b""")
+    const val WAKELOCK_KEEP = 20
     private val PROC = Regex("""^Proc (.+):$""")
     private val PROC_CPU = Regex("""^CPU: (.+?) usr \+ (.+?) krn""")
 
@@ -246,7 +261,9 @@ object Parser {
             amountScreenOff = int("Amount discharged while screen off:"),
             capacityMah = capacity,
             computedDrainMah = computed,
-            apps = apps.values.map {
+            apps = apps.values.map { app ->
+                val it = app.copy(wakelockTop = app.wakelockTop.entries.sortedByDescending { e -> e.value }
+                    .take(WAKELOCK_KEEP).associate { e -> e.key to e.value })
                 if (it.uid in split || it.totalMah <= 0) it
                 else it.copy(onMah = it.components["screen"] ?: 0.0, noSplit = true)
             },
@@ -307,12 +324,30 @@ object Parser {
             t.startsWith("Mobile radio active:") -> {
                 val percent = PERCENT.find(t)?.groupValues?.get(1)?.replace(',', '.')?.toDoubleOrNull()
                 app.copy(
+                    radioCount = add(app.radioCount, RADIO_COUNT.find(t)?.groupValues?.get(1)?.toLongOrNull()),
                     radioMs = add(app.radioMs, leadingDuration(t.substringAfter(':'))),
                     radioPercent = percent?.let { (app.radioPercent ?: 0.0) + it } ?: app.radioPercent,
                 )
             }
             t.startsWith("Mobile radio AP wakeups:") ->
                 app.copy(wakeups = add(app.wakeups, number(t.substringAfter(':'))?.toLong()))
+            t.startsWith("Bluetooth Scan (total actual realtime):") ->
+                app.copy(btScanMs = add(app.btScanMs, leadingDuration(t.substringAfter(':'))))
+            t.startsWith("Bluetooth Scan (background realtime):") ->
+                app.copy(btScanBgMs = add(app.btScanBgMs, leadingDuration(t.substringAfter(':'))))
+            t.startsWith("Sensor GPS:") ->
+                app.copy(gpsMs = add(app.gpsMs, leadingDuration(t.substringAfter(':'))))
+            t.startsWith("Wake lock ") -> {
+                val m = WAKE_LOCK.find(t) ?: return
+                val ms = duration(m.groupValues[2])
+                val top = LinkedHashMap(app.wakelockTop)
+                top[m.groupValues[1]] = (top[m.groupValues[1]] ?: 0L) + ms
+                app.copy(wakelockMs = add(app.wakelockMs, ms), wakelockTop = top)
+            }
+            t.startsWith("Wakeup alarm ") -> {
+                val n = WAKE_ALARM.find(t)?.groupValues?.get(1)?.toLongOrNull() ?: return
+                app.copy(alarmWakeups = add(app.alarmWakeups, n))
+            }
             else -> return
         }
     }

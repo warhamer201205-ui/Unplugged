@@ -167,6 +167,14 @@ fun Stats.minus(s: Stats): Stats {
                 // The share of time is relative to the session length, so it is recounted.
                 radioPercent = radio?.let { if (onBattery > 0) it * 100.0 / onBattery else null },
                 wakeups = nl(a.wakeups, b?.wakeups),
+                radioCount = nl(a.radioCount, b?.radioCount),
+                btScanMs = nl(a.btScanMs, b?.btScanMs),
+                btScanBgMs = nl(a.btScanBgMs, b?.btScanBgMs),
+                gpsMs = nl(a.gpsMs, b?.gpsMs),
+                wakelockMs = nl(a.wakelockMs, b?.wakelockMs),
+                wakelockTop = a.wakelockTop.mapValues { (k, v) -> l(v, b?.wakelockTop?.get(k) ?: 0L) }
+                    .filterValues { it > 0 },
+                alarmWakeups = nl(a.alarmWakeups, b?.alarmWakeups),
             )
         },
         globalRest = rest,
@@ -218,6 +226,13 @@ object StatsJson {
         putOpt("radio", a.radioMs)
         putOpt("radioPct", a.radioPercent)
         putOpt("wakeups", a.wakeups)
+        putOpt("radioN", a.radioCount)
+        putOpt("bt", a.btScanMs)
+        putOpt("btBg", a.btScanBgMs)
+        putOpt("gps", a.gpsMs)
+        putOpt("wl", a.wakelockMs)
+        if (a.wakelockTop.isNotEmpty()) put("wlTop", JSONObject(a.wakelockTop as Map<*, *>))
+        putOpt("alarms", a.alarmWakeups)
         if (a.componentsOn.isNotEmpty()) put("con", JSONObject(a.componentsOn as Map<*, *>))
         if (a.componentsOff.isNotEmpty()) put("coff", JSONObject(a.componentsOff as Map<*, *>))
     }
@@ -271,6 +286,13 @@ object StatsJson {
                     radioMs = a.long("radio"),
                     radioPercent = if (a.has("radioPct")) a.getDouble("radioPct") else null,
                     wakeups = a.long("wakeups"),
+                    radioCount = a.long("radioN"),
+                    btScanMs = a.long("bt"),
+                    btScanBgMs = a.long("btBg"),
+                    gpsMs = a.long("gps"),
+                    wakelockMs = a.long("wl"),
+                    wakelockTop = a.optJSONObject("wlTop")?.let { o -> o.keys().asSequence().associateWith { o.getLong(it) } }.orEmpty(),
+                    alarmWakeups = a.long("alarms"),
                     componentsOn = a.optDoubleMap("con"),
                     componentsOff = a.optDoubleMap("coff"),
                 )
