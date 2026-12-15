@@ -212,7 +212,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun refresh() {
+        fun refresh() {
         val context = getApplication<Application>()
         checkAccess()
         battery = readBattery(context)
@@ -252,7 +252,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val context = getApplication<Application>()
         if (uid == SYSTEM_UID) return Label(context.getString(R.string.system_processes), null, null)
         val pm = context.packageManager
-        val packages = pm.getPackagesForUid(uid)?.sorted().orEmpty()
+        val packages = runCatching { pm.getPackagesForUid(uid)?.sorted().orEmpty() }.getOrElse {
+            val userId = uid / 100_000
+            val appId = uid % 100_000 - 10_000
+            val title = if (userId > 0 && appId >= 0) "User $userId (u${userId}a$appId)" else "UID $uid"
+            return Label(title, null, null)
+        }
         val first = packages.firstOrNull() ?: return Label("UID $uid", null, null)
         return runCatching {
             val info = pm.getApplicationInfo(first, 0)
