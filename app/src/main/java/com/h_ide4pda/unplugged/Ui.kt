@@ -144,11 +144,19 @@ fun AppRoot(model: MainViewModel) {
     }
 
     val unallocatedName = stringResource(R.string.unallocated)
+    val attributed = remember(model.data, model.unit) {
+        model.data?.let { Calc.attribute(it.stats, model.unit) }
+    }
+    val attributedRows = remember(model.data, attributed) {
+        val data = model.data ?: return@remember emptyList()
+        val map = attributed?.apps?.associateBy { it.uid }.orEmpty()
+        data.apps.map { row -> map[row.usage.uid]?.let { row.copy(usage = it) } ?: row }
+    }
     fun unallocatedRow(stats: Stats) =
-        AppRow(Calc.unallocated(stats, model.unit), unallocatedName, null, null)
+        AppRow(attributed?.unallocated ?: Calc.unallocated(stats, model.unit), unallocatedName, null, null)
     val selected = model.data?.let { data ->
         if (detail == UNALLOCATED_UID) unallocatedRow(data.stats)
-        else data.apps.firstOrNull { it.usage.uid == detail }
+        else attributedRows.firstOrNull { it.usage.uid == detail }
     }
     val inCharge = tab == Tab.BATTERY && openCharge != null
     BackHandler(enabled = selected != null || tab != Tab.SUMMARY || (charging && showStats)) {
@@ -227,11 +235,11 @@ fun AppRoot(model: MainViewModel) {
                 data == null -> Page { errorCard(model) }
                 tab == Tab.SUMMARY -> Page(summaryList) {
                     errorCard(model)
-                    summary(model, data, onAll = { tab = Tab.APPS }, onApp = { detail = it }, onDrain = { showDrain = true })
+                    summary(model, data, attributedRows, onAll = { tab = Tab.APPS }, onApp = { detail = it }, onDrain = { showDrain = true })
                 }
                 else -> Page(appsList) {
                     errorCard(model)
-                    apps(model, data, unallocatedRow(data.stats), part, { part = it }, sort, { sort = it }, { detail = it })
+                    apps(model, data, attributedRows, unallocatedRow(data.stats), part, { part = it }, sort, { sort = it }, { detail = it })
                 }
             }
         }
@@ -380,14 +388,16 @@ private fun LazyListScope.errorCard(model: MainViewModel) {
             Text(error.message.orEmpty().take(200))
             Button(onClick = {
                 val report = listOf(error.message.orEmpty()) + error.output.lineSequence().take(200)
-                copy(context, report.joinToString("\n"))
+                copy(context, report.joinToString("
+"))
             }) { Text(stringResource(R.string.copy_report)) }
         }
     }
 }
 
 private fun LazyListScope.summary(
-    model: MainViewModel, data: Data, onAll: () -> Unit, onApp: (Int) -> Unit, onDrain: () -> Unit,
+    model: MainViewModel, data: Data, attributedRows: List<AppRow>,
+    onAll: () -> Unit, onApp: (Int) -> Unit, onDrain: () -> Unit,
 ) {
     val stats = data.stats
     val level = model.battery.level
@@ -471,7 +481,7 @@ private fun LazyListScope.summary(
             TextButton(onClick = onAll) { Text(stringResource(R.string.all)) }
         }
     }
-    items(data.apps.sortedByDescending { it.usage.totalMah }.take(3), key = { it.usage.uid }) {
+    items(attributedRows.sortedByDescending { it.usage.totalMah }.take(3), key = { it.usage.uid }) {
         AppItem(it, it.usage.totalMah, null, model.unit, stats) { onApp(it.usage.uid) }
     }
 }
@@ -520,6 +530,11 @@ private fun amount(mah: Double, unit: Units, stats: Stats): String {
     return if (unit == Units.MAH) stringResource(R.string.mah_value, small(value)) else "${pct(value)}%"
 }
 
+private fun formatAmount(context: Context, mah: Double, unit: Units, stats: Stats): String {
+    val value = Calc.convert(mah, unit, stats)
+    return if (unit == Units.MAH) context.getString(R.string.mah_value, small(value)) else "${pct(value)}%"
+}
+
 @Composable
 private fun AppIcon(row: AppRow) {
     val icon = row.icon
@@ -534,6 +549,19 @@ private fun AppItem(
     row: AppRow, mah: Double, fraction: Double?, unit: Units, stats: Stats,
     valueText: String? = null, sub: String? = null, onClick: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val unallocatedBreakdown = if (row.usage.uid == UNALLOCATED_UID) {
+        row.usage.components.entries
+            .filter { it.value > 0 }
+            .sortedByDescending { it.value }
+            .take(3)
+            .joinToString(" · ") { (k, v) ->
+                val label = COMPONENT_NAMES[k]?.let { context.getString(it) } ?: k
+                "$label ${formatAmount(context, v, unit, stats)}"
+            }
+            .ifEmpty { stringResource(R.string.unallocated_sub) }
+    } else null
+
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -548,7 +576,7 @@ private fun AppItem(
             if (fraction != null) Bar(fraction)
             Text(
                 if (sub != null) sub
-                else if (row.usage.uid == UNALLOCATED_UID) stringResource(R.string.unallocated_sub)
+                else if (unallocatedBreakdown != null) unallocatedBreakdown
                 else if (row.usage.noSplit) stringResource(R.string.no_split)
                 else stringResource(
                     R.string.on_off,
@@ -590,6 +618,7 @@ internal fun btText(context: Context, app: AppUsage): String? {
 private fun LazyListScope.apps(
     model: MainViewModel,
     data: Data,
+    attributedRows: List<AppRow>,
     unallocated: AppRow,
     part: Part,
     onPart: (Part) -> Unit,
@@ -647,7 +676,7 @@ private fun LazyListScope.apps(
         }
         return
     }
-    val sorted = (data.apps + unallocated).filter { it.usage.value(part) > 0 }
+    val sorted = (attributedRows + unallocated).filter { it.usage.value(part) > 0 }
         .sortedByDescending { it.usage.value(part) }
     val max = sorted.firstOrNull()?.usage?.value(part) ?: 0.0
     items(sorted, key = { it.usage.uid }) {
@@ -721,13 +750,7 @@ private fun LazyListScope.detail(model: MainViewModel, stats: Stats, row: AppRow
             Text(
                 stringResource(
                     R.string.detail_summary,
-                    small(
-                        Calc.convert(
-                            if (app.uid == UNALLOCATED_UID) Calc.unallocated(stats, Units.CHARGE).totalMah
-                            else app.totalMah,
-                            Units.CHARGE, stats,
-                        ),
-                    ),
+                    small(Calc.convert(app.totalMah, Units.CHARGE, stats)),
                     small(Calc.convert(app.totalMah, Units.SHARE, stats)),
                     startTime(context, stats.startClock),
                 ),
