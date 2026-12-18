@@ -72,7 +72,21 @@ object Calc {
      * "% charge" unit against Discharge, so that all rows add up to the level drop.
      * Global has no overall figure per screen state, so on/off are differences too.
      */
-        data class Attributed(val apps: List<AppUsage>, val unallocated: AppUsage)
+    fun unallocated(stats: Stats, unit: Units): AppUsage {
+        val whole = if (unit == Units.CHARGE) stats.dischargeMah else stats.computedDrainMah
+        val total = (whole - stats.apps.sumOf { it.totalMah }).coerceAtLeast(0.0)
+        val known = stats.globalRest.filterValues { it <= total }
+        val unexplained = (total - known.values.sum()).coerceAtLeast(0.0)
+        return AppUsage(
+            uid = UNALLOCATED_UID,
+            totalMah = total,
+            onMah = (stats.screenOnDischargeMah - stats.apps.sumOf { it.onMah }).coerceAtLeast(0.0),
+            offMah = (stats.screenOffDischargeMah - stats.apps.sumOf { it.offMah }).coerceAtLeast(0.0),
+            components = known + (UNEXPLAINED to unexplained),
+        )
+    }
+
+    data class Attributed(val apps: List<AppUsage>, val unallocated: AppUsage)
 
     /**
      * Distributes unallocated radio, Wi-Fi, Bluetooth and unexplained drain across apps
@@ -117,10 +131,12 @@ object Calc {
         val poolRadio = known["mobile_radio"] ?: 0.0
         val poolWifi = known["wifi"] ?: 0.0
         val poolBt = known["bluetooth"] ?: 0.0
-        // Keep 20% of unexplained as baseline hardware/deep-sleep loss if there is activity, or 100% if no activity
+        // Keep 20% of unexplained as baseline hardware/deep-sleep loss if there is activity
         val distributableUnexplained = if (totalActivity > 0) unexplained * 0.8 else 0.0
 
-        val onShare = if (stats.dischargeMah > 0) (stats.screenOnDischargeMah / stats.dischargeMah).coerceIn(0.0, 1.0) else 0.5
+        val onShare = if (stats.dischargeMah > 0) {
+            (stats.screenOnDischargeMah / stats.dischargeMah).coerceIn(0.0, 1.0)
+        } else 0.5
 
         var distributedTotal = 0.0
         var distributedOn = 0.0
@@ -192,3 +208,13 @@ object Calc {
         return Attributed(updatedApps, unalloc)
     }
 
+    const val UNEXPLAINED = "unexplained"
+
+    fun convert(mah: Double, unit: Units, stats: Stats): Double = when (unit) {
+        Units.MAH -> mah
+        // The system says 0% after a little drain: then the capacity tells the share of the battery.
+        Units.CHARGE -> if (stats.amountUpper > 0 && stats.dischargeMah > 0) mah / stats.dischargeMah * stats.amountUpper
+        else mah / (stats.capacityMah?.takeIf { it > 0 } ?: Double.POSITIVE_INFINITY) * 100
+        Units.SHARE -> if (stats.computedDrainMah > 0) mah / stats.computedDrainMah * 100 else 0.0
+    }
+}
