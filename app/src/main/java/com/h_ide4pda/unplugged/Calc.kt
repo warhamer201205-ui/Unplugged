@@ -72,27 +72,123 @@ object Calc {
      * "% charge" unit against Discharge, so that all rows add up to the level drop.
      * Global has no overall figure per screen state, so on/off are differences too.
      */
-    fun unallocated(stats: Stats, unit: Units): AppUsage {
+        data class Attributed(val apps: List<AppUsage>, val unallocated: AppUsage)
+
+    /**
+     * Distributes unallocated radio, Wi-Fi, Bluetooth and unexplained drain across apps
+     * proportionally to their actual radio active time, network bytes, BT scans and wakelocks.
+     */
+    fun attribute(stats: Stats, unit: Units): Attributed {
         val whole = if (unit == Units.CHARGE) stats.dischargeMah else stats.computedDrainMah
-        val total = (whole - stats.apps.sumOf { it.totalMah }).coerceAtLeast(0.0)
-        val known = stats.globalRest.filterValues { it <= total }
-        val unexplained = (total - known.values.sum()).coerceAtLeast(0.0)
-        return AppUsage(
+        val rawUnallocated = (whole - stats.apps.sumOf { it.totalMah }).coerceAtLeast(0.0)
+        if (rawUnallocated <= 0.0 || stats.apps.isEmpty()) {
+            return Attributed(stats.apps, unallocated(stats, unit))
+        }
+
+        val known = stats.globalRest.filterValues { it <= rawUnallocated }
+        val unexplained = (rawUnallocated - known.values.sum()).coerceAtLeast(0.0)
+
+        // 1. Weights for mobile radio (prefer radioMs, fallback to mobile bytes)
+        val totalRadioMs = stats.apps.sumOf { (it.radioMs ?: 0L).toDouble() }
+        val totalMobileBytes = stats.apps.sumOf { ((it.mobileRx ?: 0L) + (it.mobileTx ?: 0L)).toDouble() }
+        fun radioWeight(app: AppUsage): Double = when {
+            totalRadioMs > 0 -> (app.radioMs ?: 0L) / totalRadioMs
+            totalMobileBytes > 0 -> ((app.mobileRx ?: 0L) + (app.mobileTx ?: 0L)) / totalMobileBytes
+            else -> 0.0
+        }
+
+        // 2. Weights for Wi-Fi
+        val totalWifiBytes = stats.apps.sumOf { ((it.wifiRx ?: 0L) + (it.wifiTx ?: 0L)).toDouble() }
+        fun wifiWeight(app: AppUsage): Double =
+            if (totalWifiBytes > 0) ((app.wifiRx ?: 0L) + (app.wifiTx ?: 0L)) / totalWifiBytes else 0.0
+
+        // 3. Weights for Bluetooth
+        val totalBtMs = stats.apps.sumOf { (it.btScanMs ?: 0L).toDouble() }
+        fun btWeight(app: AppUsage): Double =
+            if (totalBtMs > 0) (app.btScanMs ?: 0L) / totalBtMs else 0.0
+
+        // 4. Weights for unexplained drain (active radio + partial wakelocks)
+        fun activityScore(app: AppUsage): Double =
+            (app.radioMs ?: 0L) * 2.0 + (app.wakelockMs ?: 0L) * 1.0
+        val totalActivity = stats.apps.sumOf(::activityScore)
+        fun unexplainedWeight(app: AppUsage): Double =
+            if (totalActivity > 0) activityScore(app) / totalActivity else 0.0
+
+        val poolRadio = known["mobile_radio"] ?: 0.0
+        val poolWifi = known["wifi"] ?: 0.0
+        val poolBt = known["bluetooth"] ?: 0.0
+        // Keep 20% of unexplained as baseline hardware/deep-sleep loss if there is activity, or 100% if no activity
+        val distributableUnexplained = if (totalActivity > 0) unexplained * 0.8 else 0.0
+
+        val onShare = if (stats.dischargeMah > 0) (stats.screenOnDischargeMah / stats.dischargeMah).coerceIn(0.0, 1.0) else 0.5
+
+        var distributedTotal = 0.0
+        var distributedOn = 0.0
+        var distributedOff = 0.0
+        var usedRadio = 0.0
+        var usedWifi = 0.0
+        var usedBt = 0.0
+        var usedUnexplained = 0.0
+
+        val updatedApps = stats.apps.map { app ->
+            val addRadio = poolRadio * radioWeight(app)
+            val addWifi = poolWifi * wifiWeight(app)
+            val addBt = poolBt * btWeight(app)
+            val addUnexp = distributableUnexplained * unexplainedWeight(app)
+            val addTotal = addRadio + addWifi + addBt + addUnexp
+
+            if (addTotal <= 0.0) return@map app
+
+            usedRadio += addRadio
+            usedWifi += addWifi
+            usedBt += addBt
+            usedUnexplained += addUnexp
+            distributedTotal += addTotal
+
+            val appOnRatio = if (app.totalMah > 0) (app.onMah / app.totalMah).coerceIn(0.0, 1.0) else onShare
+            val addOn = addTotal * appOnRatio
+            val addOff = addTotal - addOn
+            distributedOn += addOn
+            distributedOff += addOff
+
+            val newComponents = LinkedHashMap(app.components)
+            if (addRadio > 0) newComponents["mobile_radio"] = (newComponents["mobile_radio"] ?: 0.0) + addRadio
+            if (addWifi > 0) newComponents["wifi"] = (newComponents["wifi"] ?: 0.0) + addWifi
+            if (addBt > 0) newComponents["bluetooth"] = (newComponents["bluetooth"] ?: 0.0) + addBt
+            if (addUnexp > 0) newComponents[UNEXPLAINED] = (newComponents[UNEXPLAINED] ?: 0.0) + addUnexp
+
+            app.copy(
+                totalMah = app.totalMah + addTotal,
+                onMah = app.onMah + addOn,
+                offMah = app.offMah + addOff,
+                components = newComponents,
+            )
+        }
+
+        val remComponents = LinkedHashMap<String, Double>()
+        known.forEach { (k, v) ->
+            val left = when (k) {
+                "mobile_radio" -> (v - usedRadio).coerceAtLeast(0.0)
+                "wifi" -> (v - usedWifi).coerceAtLeast(0.0)
+                "bluetooth" -> (v - usedBt).coerceAtLeast(0.0)
+                else -> v
+            }
+            if (left > 0.01) remComponents[k] = left
+        }
+        val remUnexplained = (unexplained - usedUnexplained).coerceAtLeast(0.0)
+        if (remUnexplained > 0.01) remComponents[UNEXPLAINED] = remUnexplained
+
+        val remTotal = (rawUnallocated - distributedTotal).coerceAtLeast(0.0)
+        val remOn = ((stats.screenOnDischargeMah - stats.apps.sumOf { it.onMah }) - distributedOn).coerceAtLeast(0.0)
+        val remOff = ((stats.screenOffDischargeMah - stats.apps.sumOf { it.offMah }) - distributedOff).coerceAtLeast(0.0)
+
+        val unalloc = AppUsage(
             uid = UNALLOCATED_UID,
-            totalMah = total,
-            onMah = (stats.screenOnDischargeMah - stats.apps.sumOf { it.onMah }).coerceAtLeast(0.0),
-            offMah = (stats.screenOffDischargeMah - stats.apps.sumOf { it.offMah }).coerceAtLeast(0.0),
-            components = known + (UNEXPLAINED to unexplained),
+            totalMah = remTotal,
+            onMah = remOn,
+            offMah = remOff,
+            components = remComponents,
         )
+        return Attributed(updatedApps, unalloc)
     }
 
-    const val UNEXPLAINED = "unexplained"
-
-    fun convert(mah: Double, unit: Units, stats: Stats): Double = when (unit) {
-        Units.MAH -> mah
-        // The system says 0% after a little drain: then the capacity tells the share of the battery.
-        Units.CHARGE -> if (stats.amountUpper > 0 && stats.dischargeMah > 0) mah / stats.dischargeMah * stats.amountUpper
-        else mah / (stats.capacityMah?.takeIf { it > 0 } ?: Double.POSITIVE_INFINITY) * 100
-        Units.SHARE -> if (stats.computedDrainMah > 0) mah / stats.computedDrainMah * 100 else 0.0
-    }
-}
