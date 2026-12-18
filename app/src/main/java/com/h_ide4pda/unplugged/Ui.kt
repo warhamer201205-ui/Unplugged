@@ -388,8 +388,7 @@ private fun LazyListScope.errorCard(model: MainViewModel) {
             Text(error.message.orEmpty().take(200))
             Button(onClick = {
                 val report = listOf(error.message.orEmpty()) + error.output.lineSequence().take(200)
-                copy(context, report.joinToString("
-"))
+                copy(context, report.joinToString("\n"))
             }) { Text(stringResource(R.string.copy_report)) }
         }
     }
